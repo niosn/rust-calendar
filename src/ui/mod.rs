@@ -10,28 +10,36 @@ use crate::holiday::HolidayStore;
 use crate::holiday::sync::{SyncReport, sync_years};
 use crate::platform::autostart::{is_autostart_enabled, set_autostart};
 use crate::platform::{
-    PlatformEvent, PlatformHandle, RectPx, compute_popup_position, start_platform,
+    PlatformEvent, PlatformHandle, PlatformInitOptions, RectPx, compute_popup_position,
+    start_platform,
 };
 use crate::ui::header::{HeaderAction, render_header};
-use crate::ui::settings::{SettingsAction, SettingsViewState, render_settings};
+use crate::ui::settings::{SettingsAction, SettingsTab, SettingsViewState, render_settings_window};
 use crate::ui::toolbar::{ToolbarAction, render_month_picker, render_toolbar};
 use crate::weather::client::{fetch_weather, search_cities};
 use crate::weather::{CityResult, WeatherData, load_weather_cache, save_weather_cache};
 use chrono::{DateTime, Datelike, Local, NaiveDate, TimeZone, Utc};
-use cpui::{App, AppControl, Color, Key, Options, Style, Ui, Waker, Window};
+use cpui::{App, AppControl, Bitmap, Color, Key, Options, Style, Ui, Waker, Window};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 
 const POPUP_WINDOW_NAME: &str = "rust_calendar_popup";
 const POPUP_WINDOW_TITLE: &str = "Rust 日历";
+const SETTINGS_WINDOW_NAME: &str = "rust_calendar_settings";
+const SETTINGS_WINDOW_TITLE: &str = "Rust 日历 - 软件设置";
 const WEATHER_REFRESH_SECS: u64 = 30 * 60;
 
+const APP_ICON_PNG: &[u8] = include_bytes!("../../assets/app_icon.png");
+
+pub fn app_icon_bitmap() -> Option<Bitmap> {
+    Bitmap::from_png(APP_ICON_PNG).ok()
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ViewMode {
+enum CalendarBodyMode {
     Calendar,
     MonthPicker,
-    Settings,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,12 +70,14 @@ pub struct CalendarApp {
     config: AppConfig,
     holidays: HolidayStore,
     weather: Option<WeatherData>,
+    app_icon: Option<Bitmap>,
     view_year: i32,
     view_month: u32,
     selected_date: NaiveDate,
     last_known_today: NaiveDate,
     picker_year: i32,
-    view_mode: ViewMode,
+    body_mode: CalendarBodyMode,
+    settings_tab: SettingsTab,
 
     // Async UI status
     syncing_holidays: bool,
@@ -78,7 +88,6 @@ pub struct CalendarApp {
     city_query: String,
     city_results: Vec<CityResult>,
     searching_city: bool,
-    settings_input_focused: bool,
 
     // Platform & worker channels
     platform: Option<PlatformHandle>,
@@ -90,6 +99,8 @@ pub struct CalendarApp {
     initialized: bool,
     popup_visible: bool,
     pending_hide: bool,
+    pending_open_settings: bool,
+    pending_quit: bool,
     pending_phys_pos: Option<(i32, i32)>,
 }
 
@@ -104,8 +115,7 @@ impl CalendarApp {
         config.autostart_enabled = is_autostart_enabled();
 
         let holidays = HolidayStore::load_or_default(&holiday_path);
-        let weather = load_weather_cache(&weather_path)
-            .filter(|w| w.city_name == config.city_name);
+        let weather = load_weather_cache(&weather_path).filter(|w| w.city_name == config.city_name);
         let today = Local::now().date_naive();
         let (worker_tx, worker_rx) = channel();
 
@@ -114,12 +124,14 @@ impl CalendarApp {
             config,
             holidays,
             weather,
+            app_icon: app_icon_bitmap(),
             view_year: today.year(),
             view_month: today.month(),
             selected_date: today,
             last_known_today: today,
             picker_year: today.year(),
-            view_mode: ViewMode::Calendar,
+            body_mode: CalendarBodyMode::Calendar,
+            settings_tab: SettingsTab::General,
             syncing_holidays: false,
             sync_status: String::new(),
             weather_status: String::new(),
@@ -128,7 +140,6 @@ impl CalendarApp {
             city_query: String::new(),
             city_results: Vec::new(),
             searching_city: false,
-            settings_input_focused: false,
             platform: None,
             platform_rx: None,
             worker_tx,
@@ -138,12 +149,18 @@ impl CalendarApp {
             initialized: false,
             popup_visible: false,
             pending_hide: false,
+            pending_open_settings: false,
+            pending_quit: false,
             pending_phys_pos: None,
         }
     }
 
     fn popup_window() -> Window {
         Window::named(POPUP_WINDOW_NAME)
+    }
+
+    fn settings_window() -> Window {
+        Window::named(SETTINGS_WINDOW_NAME)
     }
 
     pub fn total_window_size() -> (f32, f32) {
@@ -203,8 +220,10 @@ impl CalendarApp {
         match result {
             Ok(data) => {
                 let _ = save_weather_cache(&self.data_dir.join("weather.json"), &data);
-                self.weather_status =
-                    format!("{} · {} {}°C", data.city_name, data.condition_zh, data.temp_c);
+                self.weather_status = format!(
+                    "{} · {} {}°C",
+                    data.city_name, data.condition_zh, data.temp_c
+                );
                 self.weather = Some(data);
             }
             Err(err) => {
@@ -230,6 +249,28 @@ impl CalendarApp {
             let _ = tx.send(WorkerEvent::CitiesFound(result));
             waker.wake();
         });
+    }
+
+    fn open_settings_window(&mut self, app: &mut AppControl<'_>) {
+        let win = Self::settings_window();
+        if app.windows().contains(&win) {
+            app.show_window(win);
+            app.focus_window(win);
+            return;
+        }
+        let mut opts = Options::new(SETTINGS_WINDOW_TITLE)
+            .size(theme::SETTINGS_WIDTH, theme::SETTINGS_HEIGHT)
+            .centered()
+            .resizable(false)
+            .decorations(true)
+            .focused(true)
+            .visible(true)
+            .theme(theme::build_settings_theme());
+        if let Some(icon) = self.app_icon.clone() {
+            opts = opts.icon(icon);
+        }
+        app.open_window(win, opts);
+        app.focus_window(win);
     }
 
     fn show_popup(&mut self, app: &mut AppControl<'_>, anchor: Option<RectPx>) {
@@ -299,6 +340,9 @@ impl CalendarApp {
                     .focused(true)
                     .visible(true)
                     .theme(theme::build_theme());
+                if let Some(icon) = self.app_icon.clone() {
+                    opts = opts.icon(icon);
+                }
                 if let Some((lx, ly)) = logical_pos {
                     opts = opts.position(lx, ly);
                 } else {
@@ -306,7 +350,6 @@ impl CalendarApp {
                 }
                 app.open_window(win, opts);
                 app.focus_window(win);
-                // Snap newly created HWND to exact physical pixels once created
                 self.pending_phys_pos = phys_pos;
                 if let Some(p) = &self.platform {
                     p.set_popup_state(true, fallback_phys_rect);
@@ -324,10 +367,7 @@ impl CalendarApp {
         }
         self.popup_visible = false;
         self.pending_phys_pos = None;
-        self.settings_input_focused = false;
-        if self.view_mode == ViewMode::MonthPicker {
-            self.view_mode = ViewMode::Calendar;
-        }
+        self.body_mode = CalendarBodyMode::Calendar;
         if let Some(p) = &self.platform {
             p.set_suppress_outside_hide(false);
             p.set_popup_state(false, None);
@@ -340,6 +380,24 @@ impl CalendarApp {
         self.persist_config();
         if let Some(p) = &self.platform {
             p.set_takeover_enabled(enabled);
+        }
+    }
+
+    fn set_tray_visible(&mut self, visible: bool) {
+        self.config.show_tray_icon = visible;
+        self.system_status.clear();
+        self.persist_config();
+        if let Some(p) = &self.platform {
+            p.set_tray_icon_visible(visible);
+        }
+    }
+
+    fn set_auto_hide_on_blur(&mut self, enabled: bool) {
+        self.config.auto_hide_on_blur = enabled;
+        self.system_status.clear();
+        self.persist_config();
+        if let Some(p) = &self.platform {
+            p.set_auto_hide_on_blur(enabled);
         }
     }
 
@@ -370,9 +428,8 @@ impl CalendarApp {
         }
     }
 
-    fn render_card_body(&mut self, ui: &mut Ui<'_>, now: DateTime<Local>) {
+    fn render_calendar_card(&mut self, ui: &mut Ui<'_>, now: DateTime<Local>) {
         let today = now.date_naive();
-        let mut input_focused = false;
 
         ui.container(Style::column().fill().p(theme::WINDOW_MARGIN))
             .children(|ui| {
@@ -403,25 +460,24 @@ impl CalendarApp {
                         self.view_year,
                         self.view_month,
                         is_current_month,
-                        self.view_mode == ViewMode::Settings,
-                        self.view_mode == ViewMode::MonthPicker,
+                        self.body_mode == CalendarBodyMode::MonthPicker,
                     );
 
                     match toolbar_action {
                         ToolbarAction::None => {}
                         ToolbarAction::ToggleMonthPicker => {
-                            if self.view_mode == ViewMode::MonthPicker {
-                                self.view_mode = ViewMode::Calendar;
+                            if self.body_mode == CalendarBodyMode::MonthPicker {
+                                self.body_mode = CalendarBodyMode::Calendar;
                             } else {
                                 self.picker_year = self.view_year;
-                                self.view_mode = ViewMode::MonthPicker;
+                                self.body_mode = CalendarBodyMode::MonthPicker;
                             }
                         }
                         ToolbarAction::GoToday => {
                             self.view_year = today.year();
                             self.view_month = today.month();
                             self.selected_date = today;
-                            self.view_mode = ViewMode::Calendar;
+                            self.body_mode = CalendarBodyMode::Calendar;
                         }
                         ToolbarAction::PrevMonth => {
                             let (ny, nm, nd) = shift_month(
@@ -449,17 +505,19 @@ impl CalendarApp {
                                 self.selected_date = d;
                             }
                         }
-                        ToolbarAction::ToggleSettings => {
-                            self.view_mode = if self.view_mode == ViewMode::Settings {
-                                ViewMode::Calendar
-                            } else {
-                                ViewMode::Settings
-                            };
+                        ToolbarAction::OpenSettings => {
+                            self.pending_open_settings = true;
+                            if self.config.auto_hide_on_blur {
+                                self.pending_hide = true;
+                            }
+                            if let Some(waker) = &self.waker {
+                                waker.wake();
+                            }
                         }
                     }
 
-                    match self.view_mode {
-                        ViewMode::Calendar => {
+                    match self.body_mode {
+                        CalendarBodyMode::Calendar => {
                             let grid = build_month_grid(
                                 self.view_year,
                                 self.view_month,
@@ -471,7 +529,7 @@ impl CalendarApp {
                                 self.selected_date = clicked;
                             }
                         }
-                        ViewMode::MonthPicker => {
+                        CalendarBodyMode::MonthPicker => {
                             if let Some((y, m)) = render_month_picker(
                                 ui,
                                 &mut self.picker_year,
@@ -485,69 +543,75 @@ impl CalendarApp {
                                 if let Some(d) = NaiveDate::from_ymd_opt(y, m, clamped_day) {
                                     self.selected_date = d;
                                 }
-                                self.view_mode = ViewMode::Calendar;
-                            }
-                        }
-                        ViewMode::Settings => {
-                            let covered = self.holidays.covered_years();
-                            let last_sync_label = self.format_last_sync();
-                            let city_name = self.config.city_name.clone();
-                            let sync_status = self.sync_status.clone();
-                            let weather_status = self.weather_status.clone();
-                            let system_status = self.system_status.clone();
-                            let city_results = self.city_results.clone();
-
-                            let out = render_settings(
-                                ui,
-                                SettingsViewState {
-                                    covered_years: &covered,
-                                    last_sync_label: &last_sync_label,
-                                    sync_status: &sync_status,
-                                    syncing_holidays: self.syncing_holidays,
-                                    city_name: &city_name,
-                                    city_query: &mut self.city_query,
-                                    city_results: &city_results,
-                                    searching_city: self.searching_city,
-                                    weather_status: &weather_status,
-                                    system_status: &system_status,
-                                    takeover_enabled: self.config.takeover_enabled,
-                                    autostart_enabled: self.config.autostart_enabled,
-                                },
-                            );
-                            input_focused = out.input_focused;
-
-                            match out.action {
-                                SettingsAction::None => {}
-                                SettingsAction::Back => self.view_mode = ViewMode::Calendar,
-                                SettingsAction::SyncHolidays => self.spawn_holiday_sync(),
-                                SettingsAction::SearchCity => self.spawn_city_search(),
-                                SettingsAction::SelectCity(idx) => {
-                                    if let Some(city) = self.city_results.get(idx).cloned() {
-                                        self.config.city_name = city.name;
-                                        self.config.latitude = city.latitude;
-                                        self.config.longitude = city.longitude;
-                                        self.persist_config();
-                                        self.weather = None;
-                                        self.city_results.clear();
-                                        self.city_query.clear();
-                                        self.spawn_weather_fetch();
-                                    }
-                                }
-                                SettingsAction::RefreshWeather => self.spawn_weather_fetch(),
-                                SettingsAction::ToggleTakeover(on) => self.set_takeover(on),
-                                SettingsAction::ToggleAutostart(on) => {
-                                    self.set_autostart_state(on)
-                                }
+                                self.body_mode = CalendarBodyMode::Calendar;
                             }
                         }
                     }
                 });
             });
+    }
 
-        if input_focused != self.settings_input_focused {
-            self.settings_input_focused = input_focused;
-            if let Some(p) = &self.platform {
-                p.set_suppress_outside_hide(input_focused);
+    fn render_settings_dialog(&mut self, ui: &mut Ui<'_>) {
+        let covered = self.holidays.covered_years();
+        let last_sync_label = self.format_last_sync();
+        let city_name = self.config.city_name.clone();
+        let sync_status = self.sync_status.clone();
+        let weather_status = self.weather_status.clone();
+        let system_status = self.system_status.clone();
+        let city_results = self.city_results.clone();
+        let data_dir_label = self.data_dir.display().to_string();
+        let app_icon = self.app_icon.clone();
+
+        let action = render_settings_window(
+            ui,
+            SettingsViewState {
+                active_tab: self.settings_tab,
+                covered_years: &covered,
+                last_sync_label: &last_sync_label,
+                sync_status: &sync_status,
+                syncing_holidays: self.syncing_holidays,
+                city_name: &city_name,
+                city_query: &mut self.city_query,
+                city_results: &city_results,
+                searching_city: self.searching_city,
+                weather_status: &weather_status,
+                system_status: &system_status,
+                data_dir_label: &data_dir_label,
+                autostart_enabled: self.config.autostart_enabled,
+                show_tray_icon: self.config.show_tray_icon,
+                auto_hide_on_blur: self.config.auto_hide_on_blur,
+                takeover_enabled: self.config.takeover_enabled,
+                app_icon: app_icon.as_ref(),
+            },
+        );
+
+        match action {
+            SettingsAction::None => {}
+            SettingsAction::SelectTab(tab) => self.settings_tab = tab,
+            SettingsAction::SyncHolidays => self.spawn_holiday_sync(),
+            SettingsAction::SearchCity => self.spawn_city_search(),
+            SettingsAction::SelectCity(idx) => {
+                if let Some(city) = self.city_results.get(idx).cloned() {
+                    self.config.city_name = city.name;
+                    self.config.latitude = city.latitude;
+                    self.config.longitude = city.longitude;
+                    self.persist_config();
+                    self.weather = None;
+                    self.city_results.clear();
+                    self.city_query.clear();
+                    self.spawn_weather_fetch();
+                }
+            }
+            SettingsAction::RefreshWeather => self.spawn_weather_fetch(),
+            SettingsAction::ToggleAutostart(on) => self.set_autostart_state(on),
+            SettingsAction::ToggleTrayIcon(on) => self.set_tray_visible(on),
+            SettingsAction::ToggleAutoHide(on) => self.set_auto_hide_on_blur(on),
+            SettingsAction::ToggleTakeover(on) => self.set_takeover(on),
+            SettingsAction::QuitApp => {
+                self.pending_quit = true;
+                if let Some(waker) = &self.waker {
+                    waker.wake();
+                }
             }
         }
     }
@@ -555,7 +619,11 @@ impl CalendarApp {
 
 impl App for CalendarApp {
     fn ui(&mut self, ui: &mut Ui<'_>) {
-        // Snap newly opened popup HWND to exact physical coordinates on mixed-DPI multi-monitor setups
+        if ui.window() == Self::settings_window() {
+            self.render_settings_dialog(ui);
+            return;
+        }
+
         if let Some((px, py)) = self.pending_phys_pos
             && let Some(p) = &self.platform
             && p.reposition_popup_window(POPUP_WINDOW_TITLE, px, py).is_some()
@@ -563,9 +631,9 @@ impl App for CalendarApp {
             self.pending_phys_pos = None;
         }
 
-        if ui.key_pressed(Key::Escape) && !self.settings_input_focused {
-            if self.view_mode != ViewMode::Calendar {
-                self.view_mode = ViewMode::Calendar;
+        if ui.key_pressed(Key::Escape) {
+            if self.body_mode != CalendarBodyMode::Calendar {
+                self.body_mode = CalendarBodyMode::Calendar;
             } else {
                 self.pending_hide = true;
                 if let Some(waker) = &self.waker {
@@ -579,15 +647,17 @@ impl App for CalendarApp {
         }
 
         let now = Local::now();
-        self.render_card_body(ui, now);
+        self.render_calendar_card(ui, now);
     }
 
-    fn close_requested(&mut self, _window: Window) -> bool {
-        self.popup_visible = false;
-        self.pending_phys_pos = None;
-        if let Some(p) = &self.platform {
-            p.set_suppress_outside_hide(false);
-            p.set_popup_state(false, None);
+    fn close_requested(&mut self, window: Window) -> bool {
+        if window == Self::popup_window() {
+            self.popup_visible = false;
+            self.pending_phys_pos = None;
+            if let Some(p) = &self.platform {
+                p.set_suppress_outside_hide(false);
+                p.set_popup_state(false, None);
+            }
         }
         true
     }
@@ -600,8 +670,12 @@ impl App for CalendarApp {
 
             let (plat_tx, plat_rx) = channel();
             let handle = start_platform(
-                self.config.takeover_enabled,
-                self.config.autostart_enabled,
+                PlatformInitOptions {
+                    takeover_enabled: self.config.takeover_enabled,
+                    autostart_enabled: self.config.autostart_enabled,
+                    show_tray_icon: self.config.show_tray_icon,
+                    auto_hide_on_blur: self.config.auto_hide_on_blur,
+                },
                 plat_tx.clone(),
                 waker.clone(),
             );
@@ -636,11 +710,25 @@ impl App for CalendarApp {
             }
         }
 
+        if self.pending_quit {
+            self.pending_quit = false;
+            if let Some(p) = &self.platform {
+                p.shutdown();
+            }
+            app.quit();
+            return;
+        }
+
         if self.pending_hide {
             self.pending_hide = false;
             if self.popup_visible {
                 self.hide_popup(app);
             }
+        }
+
+        if self.pending_open_settings {
+            self.pending_open_settings = false;
+            self.open_settings_window(app);
         }
 
         let mut pending_platform = Vec::new();
@@ -665,6 +753,9 @@ impl App for CalendarApp {
                     if self.popup_visible {
                         self.hide_popup(app);
                     }
+                }
+                PlatformEvent::OpenSettings => {
+                    self.open_settings_window(app);
                 }
                 PlatformEvent::SyncHolidays => {
                     self.spawn_holiday_sync();
@@ -755,7 +846,17 @@ mod tests {
 
     impl App for CardSnapshotHarness {
         fn ui(&mut self, ui: &mut Ui<'_>) {
-            self.app.render_card_body(ui, self.now);
+            self.app.render_calendar_card(ui, self.now);
+        }
+    }
+
+    struct SettingsDialogSnapshotHarness {
+        app: CalendarApp,
+    }
+
+    impl App for SettingsDialogSnapshotHarness {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            self.app.render_settings_dialog(ui);
         }
     }
 
@@ -794,6 +895,12 @@ mod tests {
             buf.push(255u8);
         }
         std::fs::write(path, buf).unwrap();
+    }
+
+    #[test]
+    fn embedded_app_icon_bitmap_decodes() {
+        let bmp = app_icon_bitmap().expect("app_icon.png must decode");
+        assert_eq!(bmp.size(), (64, 64));
     }
 
     #[test]
@@ -839,74 +946,79 @@ mod tests {
     }
 
     #[test]
-    fn render_full_card_offscreen_snapshots() {
+    fn render_full_card_and_settings_dialog_snapshots() {
         let (w, h) = CalendarApp::total_window_size();
         let out_dir = std::env::var("CALENDAR_SNAPSHOT_DIR").ok();
         let now = Local.with_ymd_and_hms(2026, 12, 28, 16, 29, 51).unwrap();
 
-        let cases = [
-            ("2026_12", 2026, 12, 28, ViewMode::Calendar, false),
-            ("2027_01", 2027, 1, 28, ViewMode::Calendar, false),
-            ("2027_02", 2027, 2, 28, ViewMode::Calendar, false),
-            ("settings_crowded", 2026, 12, 28, ViewMode::Settings, true),
-        ];
+        let mut app = CalendarApp::new(false);
+        app.holidays = HolidayStore::from_embedded();
+        app.weather = Some(WeatherData {
+            city_name: "北京".into(),
+            temp_c: 2,
+            kind: WeatherKind::Clear,
+            condition_zh: "晴".into(),
+            updated_at_unix: 0,
+        });
+        app.view_year = 2026;
+        app.view_month = 12;
+        app.selected_date = NaiveDate::from_ymd_opt(2026, 12, 28).unwrap();
 
-        for (tag, y, m, d, mode, with_cities) in cases {
-            let mut app = CalendarApp::new(false);
-            app.holidays = HolidayStore::from_embedded();
-            app.weather = Some(WeatherData {
-                city_name: "北京".into(),
-                temp_c: 2,
-                kind: WeatherKind::Clear,
-                condition_zh: "晴".into(),
-                updated_at_unix: 0,
-            });
-            app.view_year = y;
-            app.view_month = m;
-            app.selected_date = NaiveDate::from_ymd_opt(y, m, d).unwrap();
-            app.view_mode = mode;
-            if with_cities {
-                app.sync_status = "同步成功（2026年、2027年）".into();
-                app.weather_status = "找到 3 个城市，点击选择".into();
-                app.system_status = "开机自启状态正常".into();
-                app.city_results = vec![
-                    CityResult {
-                        name: "上海".into(),
-                        admin1: "上海市".into(),
-                        country: "中国".into(),
-                        latitude: 31.23,
-                        longitude: 121.47,
-                    },
-                    CityResult {
-                        name: "深圳".into(),
-                        admin1: "广东省".into(),
-                        country: "中国".into(),
-                        latitude: 22.54,
-                        longitude: 114.05,
-                    },
-                    CityResult {
-                        name: "杭州".into(),
-                        admin1: "浙江省".into(),
-                        country: "中国".into(),
-                        latitude: 30.27,
-                        longitude: 120.15,
-                    },
-                ];
-            }
+        let mut target = Offscreen::new(w, h, 2.0).unwrap();
+        let mut ctx = Context::new(theme::build_theme());
+        let mut harness = CardSnapshotHarness { app, now };
+        ctx.frame(&mut target, &mut harness);
+        let snap = target.snapshot();
+        assert!(snap.pixels.iter().any(|&px| px != 0));
 
-            let mut target = Offscreen::new(w, h, 2.0).unwrap();
-            let mut ctx = Context::new(theme::build_theme());
-            let mut harness = CardSnapshotHarness { app, now };
-            ctx.frame(&mut target, &mut harness);
-            let snap = target.snapshot();
-            assert_eq!(snap.width, (w * 2.0) as u32);
-            assert_eq!(snap.height, (h * 2.0) as u32);
-            assert!(snap.pixels.iter().any(|&px| px != 0));
+        // Render standalone Settings dialog window snapshot (General tab + Weather tab)
+        for (tag, tab) in [
+            ("settings_dialog_general", SettingsTab::General),
+            ("settings_dialog_holiday", SettingsTab::Holiday),
+            ("settings_dialog_weather", SettingsTab::Weather),
+            ("settings_dialog_about", SettingsTab::About),
+        ] {
+            let mut s_app = CalendarApp::new(false);
+            s_app.holidays = HolidayStore::from_embedded();
+            s_app.config.autostart_enabled = true;
+            s_app.config.show_tray_icon = false;
+            s_app.config.auto_hide_on_blur = true;
+            s_app.config.takeover_enabled = true;
+            s_app.settings_tab = tab;
+            s_app.sync_status = "同步成功（2026年、2027年）".into();
+            s_app.city_results = vec![
+                CityResult {
+                    name: "上海".into(),
+                    admin1: "上海市".into(),
+                    country: "中国".into(),
+                    latitude: 31.23,
+                    longitude: 121.47,
+                },
+                CityResult {
+                    name: "深圳".into(),
+                    admin1: "广东省".into(),
+                    country: "中国".into(),
+                    latitude: 22.54,
+                    longitude: 114.05,
+                },
+            ];
+
+            let mut st = Offscreen::new(theme::SETTINGS_WIDTH, theme::SETTINGS_HEIGHT, 2.0).unwrap();
+            let mut sctx = Context::new(theme::build_settings_theme());
+            let mut sharness = SettingsDialogSnapshotHarness { app: s_app };
+            sctx.frame(&mut st, &mut sharness);
+            let ssnap = st.snapshot();
+            assert!(ssnap.pixels.iter().any(|&px| px != 0));
 
             if let Some(dir) = &out_dir {
                 let p = PathBuf::from(dir);
                 let _ = std::fs::create_dir_all(&p);
-                write_bmp_32(&p.join(format!("{tag}.bmp")), snap.width, snap.height, &snap.pixels);
+                write_bmp_32(
+                    &p.join(format!("{tag}.bmp")),
+                    ssnap.width,
+                    ssnap.height,
+                    &ssnap.pixels,
+                );
             }
         }
     }

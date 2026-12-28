@@ -1,7 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use cpui::Options;
-use rust_calendar::ui::{CalendarApp, theme};
+use rust_calendar::platform::notify_existing_instance_show;
+use rust_calendar::ui::{CalendarApp, app_icon_bitmap, theme};
 
 #[cfg(windows)]
 fn acquire_single_instance_mutex() -> Option<windows_sys::Win32::Foundation::HANDLE> {
@@ -28,12 +29,19 @@ fn main() -> Result<(), cpui::Error> {
     #[cfg(windows)]
     let _instance_guard = match acquire_single_instance_mutex() {
         Some(h) => h,
-        None => return Ok(()),
+        None => {
+            // Wake existing running instance so user can still reopen calendar even if tray icon is hidden
+            notify_existing_instance_show();
+            return Ok(());
+        }
     };
 
     let background = std::env::args().any(|a| a == "--background");
     let show_on_start = !background;
 
-    let options = Options::new("Rust 日历").theme(theme::build_theme());
+    let mut options = Options::new("Rust 日历").theme(theme::build_theme());
+    if let Some(icon) = app_icon_bitmap() {
+        options = options.icon(icon);
+    }
     cpui::run_in_background(options, CalendarApp::new(show_on_start))
 }

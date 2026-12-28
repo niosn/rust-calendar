@@ -4,9 +4,17 @@ pub const CARD_WIDTH: f32 = 376.0;
 pub const CARD_HEIGHT: f32 = 468.0;
 pub const WINDOW_MARGIN: f32 = 8.0;
 
+pub const SETTINGS_WIDTH: f32 = 640.0;
+pub const SETTINGS_HEIGHT: f32 = 480.0;
+
 pub const BG_CARD: Color = Color::hex(0xFFFFFF);
 pub const BORDER_CARD: Color = Color::hex(0xE8ECF2);
 pub const DIVIDER: Color = Color::hex(0xEFF2F6);
+
+pub const SETTINGS_BG: Color = Color::hex(0xF2F4F8);
+pub const SETTINGS_SIDEBAR_ACTIVE: Color = Color::hex(0xE3E7EE);
+pub const SETTINGS_SECTION_BG: Color = Color::hex(0xFAFBFD);
+pub const SETTINGS_SECTION_BORDER: Color = Color::hex(0xEAEEF4);
 
 pub const TEXT_PRIMARY: Color = Color::hex(0x1E2633);
 pub const TEXT_SECONDARY: Color = Color::hex(0x4E5969);
@@ -41,5 +49,12 @@ pub fn build_theme() -> Theme {
         switch_thumb_off: BG_CARD,
         radius: 10.0,
         ..Theme::light().with_accent(ACCENT_BLUE)
+    }
+}
+
+pub fn build_settings_theme() -> Theme {
+    Theme {
+        background: SETTINGS_BG,
+        ..build_theme()
     }
 }

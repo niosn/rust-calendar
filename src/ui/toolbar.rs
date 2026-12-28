@@ -8,7 +8,7 @@ pub enum ToolbarAction {
     GoToday,
     PrevMonth,
     NextMonth,
-    ToggleSettings,
+    OpenSettings,
 }
 
 pub fn render_toolbar(
@@ -16,7 +16,6 @@ pub fn render_toolbar(
     view_year: i32,
     view_month: u32,
     is_current_month: bool,
-    settings_open: bool,
     picker_open: bool,
 ) -> ToolbarAction {
     let mut action = ToolbarAction::None;
@@ -48,46 +47,41 @@ pub fn render_toolbar(
         }
 
         ui.container(Style::row().items_center().gap(2)).children(|ui| {
-            if !is_current_month && !settings_open && ui.button("今天").ghost().small().clicked() {
+            if !is_current_month && ui.button("今天").ghost().small().clicked() {
                 action = ToolbarAction::GoToday;
             }
-            if !settings_open {
-                if ui
-                    .button("上一月")
-                    .ghost()
-                    .small()
-                    .icon(IconName::ChevronLeft)
-                    .icon_only()
-                    .tooltip("上一月")
-                    .clicked()
-                {
-                    action = ToolbarAction::PrevMonth;
-                }
-                if ui
-                    .button("下一月")
-                    .ghost()
-                    .small()
-                    .icon(IconName::ChevronRight)
-                    .icon_only()
-                    .tooltip("下一月")
-                    .clicked()
-                {
-                    action = ToolbarAction::NextMonth;
-                }
+            if ui
+                .button("上一月")
+                .ghost()
+                .small()
+                .icon(IconName::ChevronLeft)
+                .icon_only()
+                .tooltip("上一月")
+                .clicked()
+            {
+                action = ToolbarAction::PrevMonth;
             }
-            let settings_btn = ui
+            if ui
+                .button("下一月")
+                .ghost()
+                .small()
+                .icon(IconName::ChevronRight)
+                .icon_only()
+                .tooltip("下一月")
+                .clicked()
+            {
+                action = ToolbarAction::NextMonth;
+            }
+            if ui
                 .button("设置")
+                .ghost()
+                .small()
                 .icon(IconName::Settings)
                 .icon_only()
-                .tooltip("设置")
-                .small();
-            let settings_resp = if settings_open {
-                settings_btn.primary()
-            } else {
-                settings_btn.ghost()
-            };
-            if settings_resp.clicked() {
-                action = ToolbarAction::ToggleSettings;
+                .tooltip("软件设置")
+                .clicked()
+            {
+                action = ToolbarAction::OpenSettings;
             }
         });
     });
@@ -168,7 +162,7 @@ mod tests {
 
     impl App for ToolbarHarness {
         fn ui(&mut self, ui: &mut Ui<'_>) {
-            render_toolbar(ui, 2027, 1, self.is_current, false, false);
+            render_toolbar(ui, 2027, 1, self.is_current, false);
         }
     }
 

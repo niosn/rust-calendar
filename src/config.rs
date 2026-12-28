@@ -9,6 +9,8 @@ pub struct AppConfig {
     pub longitude: f64,
     pub takeover_enabled: bool,
     pub autostart_enabled: bool,
+    pub show_tray_icon: bool,
+    pub auto_hide_on_blur: bool,
     pub last_holiday_sync_unix: Option<i64>,
 }
 
@@ -20,6 +22,8 @@ impl Default for AppConfig {
             longitude: 116.4074,
             takeover_enabled: true,
             autostart_enabled: false,
+            show_tray_icon: true,
+            auto_hide_on_blur: true,
             last_holiday_sync_unix: None,
         }
     }
@@ -64,6 +68,8 @@ mod tests {
         assert_eq!(cfg.city_name, "北京");
         assert!(cfg.takeover_enabled);
         assert!(!cfg.autostart_enabled);
+        assert!(cfg.show_tray_icon);
+        assert!(cfg.auto_hide_on_blur);
     }
 
     #[test]
@@ -88,6 +94,8 @@ mod tests {
             longitude: 121.4737,
             takeover_enabled: false,
             autostart_enabled: true,
+            show_tray_icon: false,
+            auto_hide_on_blur: false,
             last_holiday_sync_unix: Some(1_798_446_598),
         };
         save_config(&path, &cfg).unwrap();

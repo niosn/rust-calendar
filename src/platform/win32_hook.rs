@@ -262,7 +262,8 @@ unsafe extern "system" fn low_level_mouse_proc(
                 };
                 let popup_rect = shared.popup_rect.lock().ok().and_then(|g| *g);
                 let tray_icon_rect = shared.tray_icon_rect.lock().ok().and_then(|g| *g);
-                let suppress_outside = shared.suppress_outside_hide.load(Ordering::Relaxed);
+                let suppress_outside = !shared.auto_hide_on_blur.load(Ordering::Relaxed)
+                    || shared.suppress_outside_hide.load(Ordering::Relaxed);
                 let shift_held = unsafe { (GetAsyncKeyState(VK_SHIFT as i32) as u16 & 0x8000) != 0 };
 
                 let decision = if let Ok(mut tracker) = shared.tracker.lock() {
@@ -334,6 +335,7 @@ unsafe extern "system" fn win_event_proc(
         return;
     };
     if !shared.popup_visible.load(Ordering::Relaxed)
+        || !shared.auto_hide_on_blur.load(Ordering::Relaxed)
         || shared.suppress_outside_hide.load(Ordering::Relaxed)
     {
         return;

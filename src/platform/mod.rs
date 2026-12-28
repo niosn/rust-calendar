@@ -4,7 +4,7 @@ pub mod win32_hook;
 #[cfg(windows)]
 pub mod win32_tray;
 
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -150,6 +150,7 @@ pub enum PlatformEvent {
     TogglePopup { anchor: Option<RectPx> },
     ShowPopup { anchor: Option<RectPx> },
     HidePopup,
+    OpenSettings,
     SyncHolidays,
     RefreshWeather,
     ToggleTakeover,
@@ -157,9 +158,19 @@ pub enum PlatformEvent {
     Quit,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct PlatformInitOptions {
+    pub takeover_enabled: bool,
+    pub autostart_enabled: bool,
+    pub show_tray_icon: bool,
+    pub auto_hide_on_blur: bool,
+}
+
 pub(crate) struct PlatformSharedState {
     pub takeover_enabled: AtomicBool,
     pub autostart_checked: AtomicBool,
+    pub tray_icon_visible: AtomicBool,
+    pub auto_hide_on_blur: AtomicBool,
     pub popup_visible: AtomicBool,
     pub suppress_outside_hide: AtomicBool,
     pub last_show_ms: AtomicU64,
@@ -170,6 +181,7 @@ pub(crate) struct PlatformSharedState {
     pub sender: Sender<PlatformEvent>,
     pub waker: cpui::Waker,
     pub thread_id: AtomicU32,
+    pub tray_hwnd: AtomicUsize,
 }
 
 impl PlatformSharedState {
@@ -204,6 +216,32 @@ impl PlatformHandle {
         self.shared
             .autostart_checked
             .store(enabled, Ordering::SeqCst);
+    }
+
+    pub fn set_auto_hide_on_blur(&self, enabled: bool) {
+        self.shared
+            .auto_hide_on_blur
+            .store(enabled, Ordering::SeqCst);
+    }
+
+    pub fn set_tray_icon_visible(&self, visible: bool) {
+        self.shared
+            .tray_icon_visible
+            .store(visible, Ordering::SeqCst);
+        #[cfg(windows)]
+        {
+            let raw_hwnd = self.shared.tray_hwnd.load(Ordering::SeqCst);
+            if raw_hwnd != 0 {
+                unsafe {
+                    windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(
+                        raw_hwnd as windows_sys::Win32::Foundation::HWND,
+                        win32_tray::WM_APP_SET_TRAY_VISIBLE,
+                        usize::from(visible),
+                        0,
+                    );
+                }
+            }
+        }
     }
 
     pub fn set_suppress_outside_hide(&self, suppress: bool) {
@@ -289,15 +327,23 @@ impl PlatformHandle {
     }
 }
 
+pub fn notify_existing_instance_show() {
+    #[cfg(windows)]
+    {
+        win32_tray::notify_existing_instance_show();
+    }
+}
+
 pub fn start_platform(
-    takeover_enabled: bool,
-    autostart_enabled: bool,
+    opts: PlatformInitOptions,
     sender: Sender<PlatformEvent>,
     waker: cpui::Waker,
 ) -> PlatformHandle {
     let shared = Arc::new(PlatformSharedState {
-        takeover_enabled: AtomicBool::new(takeover_enabled),
-        autostart_checked: AtomicBool::new(autostart_enabled),
+        takeover_enabled: AtomicBool::new(opts.takeover_enabled),
+        autostart_checked: AtomicBool::new(opts.autostart_enabled),
+        tray_icon_visible: AtomicBool::new(opts.show_tray_icon),
+        auto_hide_on_blur: AtomicBool::new(opts.auto_hide_on_blur),
         popup_visible: AtomicBool::new(false),
         suppress_outside_hide: AtomicBool::new(false),
         last_show_ms: AtomicU64::new(0),
@@ -308,6 +354,7 @@ pub fn start_platform(
         sender,
         waker,
         thread_id: AtomicU32::new(0),
+        tray_hwnd: AtomicUsize::new(0),
     });
 
     #[cfg(windows)]
@@ -462,7 +509,16 @@ mod tests {
         };
 
         assert_eq!(
-            tracker.on_left_down(1860, 1060, true, false, false, Some(clock), Some(popup), Some(tray)),
+            tracker.on_left_down(
+                1860,
+                1060,
+                true,
+                false,
+                false,
+                Some(clock),
+                Some(popup),
+                Some(tray)
+            ),
             HookDecision::SwallowOnly
         );
         assert_eq!(
@@ -471,17 +527,44 @@ mod tests {
         );
 
         assert_eq!(
-            tracker.on_left_down(1600, 700, true, false, false, Some(clock), Some(popup), Some(tray)),
+            tracker.on_left_down(
+                1600,
+                700,
+                true,
+                false,
+                false,
+                Some(clock),
+                Some(popup),
+                Some(tray)
+            ),
             HookDecision::PassThrough
         );
 
         assert_eq!(
-            tracker.on_left_down(200, 200, true, false, false, Some(clock), Some(popup), Some(tray)),
+            tracker.on_left_down(
+                200,
+                200,
+                true,
+                false,
+                false,
+                Some(clock),
+                Some(popup),
+                Some(tray)
+            ),
             HookDecision::PassAndEmit(HookEmit::HideOutside)
         );
 
         assert_eq!(
-            tracker.on_left_down(1860, 1060, false, true, false, Some(clock), None, Some(tray)),
+            tracker.on_left_down(
+                1860,
+                1060,
+                false,
+                true,
+                false,
+                Some(clock),
+                None,
+                Some(tray)
+            ),
             HookDecision::PassThrough
         );
     }
@@ -489,12 +572,36 @@ mod tests {
     #[test]
     fn tray_icon_click_while_popup_visible_does_not_emit_hide_outside() {
         let mut tracker = ClockClickTracker::default();
-        let clock = RectPx { left: 1840, top: 1040, right: 1920, bottom: 1080 };
-        let popup = RectPx { left: 1500, top: 500, right: 1900, bottom: 1020 };
-        let tray = RectPx { left: 1760, top: 1044, right: 1784, bottom: 1076 };
+        let clock = RectPx {
+            left: 1840,
+            top: 1040,
+            right: 1920,
+            bottom: 1080,
+        };
+        let popup = RectPx {
+            left: 1500,
+            top: 500,
+            right: 1900,
+            bottom: 1020,
+        };
+        let tray = RectPx {
+            left: 1760,
+            top: 1044,
+            right: 1784,
+            bottom: 1076,
+        };
 
         assert_eq!(
-            tracker.on_left_down(1770, 1060, true, false, false, Some(clock), Some(popup), Some(tray)),
+            tracker.on_left_down(
+                1770,
+                1060,
+                true,
+                false,
+                false,
+                Some(clock),
+                Some(popup),
+                Some(tray)
+            ),
             HookDecision::PassThrough
         );
     }
@@ -502,7 +609,12 @@ mod tests {
     #[test]
     fn suppress_outside_hide_prevents_dismiss_during_input() {
         let mut tracker = ClockClickTracker::default();
-        let popup = RectPx { left: 1500, top: 500, right: 1900, bottom: 1020 };
+        let popup = RectPx {
+            left: 1500,
+            top: 500,
+            right: 1900,
+            bottom: 1020,
+        };
         assert_eq!(
             tracker.on_left_down(100, 100, true, false, true, None, Some(popup), None),
             HookDecision::PassThrough
@@ -511,9 +623,14 @@ mod tests {
 
     #[test]
     fn win11_fallback_clock_rect_scales_with_dpi_and_excludes_show_desktop() {
-        let notify = RectPx { left: 3200, top: 2080, right: 3840, bottom: 2160 };
+        let notify = RectPx {
+            left: 3200,
+            top: 2080,
+            right: 3840,
+            bottom: 2160,
+        };
         let rect = fallback_win11_clock_rect(notify, 2.0);
-        assert_eq!(rect.right, 3840 - 12); // 6 * 2.0 Show Desktop inset
-        assert_eq!(rect.width(), 192);     // 96 * 2.0 DPI-scaled clock width
+        assert_eq!(rect.right, 3840 - 12);
+        assert_eq!(rect.width(), 192);
     }
 }
