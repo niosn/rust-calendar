@@ -83,7 +83,11 @@ fn render_switch_row(
                     theme::TEXT_PRIMARY
                 });
             let mut v = value;
-            if ui.switch(&mut v, "").disabled(disabled).changed() {
+            let resp = ui.switch(&mut v, "").disabled(disabled).response();
+            if !disabled {
+                theme::pointer(ui, resp);
+            }
+            if resp.changed() {
                 changed_to = Some(v);
             }
         });
@@ -148,13 +152,14 @@ pub fn render_settings_window(ui: &mut Ui<'_>, state: SettingsViewState<'_>) -> 
                                     }
                                     let _ = txt;
                                 });
-                            if resp.clicked() {
+                            if theme::pointer(ui, resp).clicked() {
                                 action = SettingsAction::SelectTab(tab);
                             }
                         }
                     });
 
-                if ui.button("退出软件").ghost().small().w_fill().clicked() {
+                let quit_resp = ui.button("退出软件").ghost().small().w_fill().response();
+                if theme::pointer(ui, quit_resp).clicked() {
                     action = SettingsAction::QuitApp;
                 }
             });
@@ -238,23 +243,31 @@ pub fn render_settings_window(ui: &mut Ui<'_>, state: SettingsViewState<'_>) -> 
                                                         .text_color(theme::TEXT_SECONDARY);
                                                     if state.calendar_scale
                                                         > MIN_CALENDAR_SCALE + 0.005
-                                                        && ui.button("恢复默认").ghost().small().clicked()
                                                     {
-                                                        action = SettingsAction::SetCalendarScale(
-                                                            MIN_CALENDAR_SCALE,
-                                                        );
+                                                        let reset_resp = ui
+                                                            .button("恢复默认")
+                                                            .ghost()
+                                                            .small()
+                                                            .response();
+                                                        if theme::pointer(ui, reset_resp).clicked()
+                                                        {
+                                                            action =
+                                                                SettingsAction::SetCalendarScale(
+                                                                    MIN_CALENDAR_SCALE,
+                                                                );
+                                                        }
                                                     }
                                                 });
                                         });
 
                                         let mut scale = state.calendar_scale;
-                                        if ui
+                                        let slider_resp = ui
                                             .slider(
                                                 &mut scale,
                                                 MIN_CALENDAR_SCALE..=MAX_CALENDAR_SCALE,
                                             )
-                                            .changed()
-                                        {
+                                            .response();
+                                        if theme::pointer(ui, slider_resp).changed() {
                                             action = SettingsAction::SetCalendarScale(scale);
                                         }
 
@@ -353,13 +366,13 @@ pub fn render_settings_window(ui: &mut Ui<'_>, state: SettingsViewState<'_>) -> 
                                     ui.text("启动时若超过 24 小时将自动在后台静默同步")
                                         .text_size(12)
                                         .text_color(theme::TEXT_MUTED);
-                                    if ui
+                                    let sync_resp = ui
                                         .button("立即同步")
                                         .primary()
                                         .small()
                                         .loading(state.syncing_holidays)
-                                        .clicked()
-                                    {
+                                        .response();
+                                    if theme::pointer(ui, sync_resp).clicked() {
                                         action = SettingsAction::SyncHolidays;
                                     }
                                 });
@@ -381,13 +394,13 @@ pub fn render_settings_window(ui: &mut Ui<'_>, state: SettingsViewState<'_>) -> 
                                         .text_size(14)
                                         .font_medium()
                                         .text_color(theme::TEXT_PRIMARY);
-                                    if ui
+                                    let ref_resp = ui
                                         .button("刷新天气")
                                         .outline()
                                         .small()
                                         .icon(IconName::Refresh)
-                                        .clicked()
-                                    {
+                                        .response();
+                                    if theme::pointer(ui, ref_resp).clicked() {
                                         action = SettingsAction::RefreshWeather;
                                     }
                                 });
@@ -403,13 +416,13 @@ pub fn render_settings_window(ui: &mut Ui<'_>, state: SettingsViewState<'_>) -> 
                                         if ui.key_pressed_on(&input_resp, Key::Enter) {
                                             action = SettingsAction::SearchCity;
                                         }
-                                        if ui
+                                        let search_resp = ui
                                             .button("搜索")
                                             .primary()
                                             .small()
                                             .loading(state.searching_city)
-                                            .clicked()
-                                        {
+                                            .response();
+                                        if theme::pointer(ui, search_resp).clicked() {
                                             action = SettingsAction::SearchCity;
                                         }
                                     });
@@ -421,13 +434,13 @@ pub fn render_settings_window(ui: &mut Ui<'_>, state: SettingsViewState<'_>) -> 
                                                 state.city_results.iter().take(6).enumerate()
                                             {
                                                 ui.key(("city_res", idx), |ui| {
-                                                    if ui
+                                                    let city_resp = ui
                                                         .button(city.display_label())
                                                         .ghost()
                                                         .small()
                                                         .w_fill()
-                                                        .clicked()
-                                                    {
+                                                        .response();
+                                                    if theme::pointer(ui, city_resp).clicked() {
                                                         action = SettingsAction::SelectCity(idx);
                                                     }
                                                 });

@@ -2,7 +2,7 @@ use crate::calendar::format_header_date;
 use crate::ui::theme;
 use crate::weather::{WeatherData, WeatherKind};
 use chrono::{DateTime, Local};
-use cpui::{Color, ColorStop, GradientShape, Painter, Rect, Style, Ui};
+use cpui::{Color, ColorStop, CursorIcon, GradientShape, Painter, Rect, Style, Ui};
 use std::f32::consts::TAU;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -216,7 +216,8 @@ pub fn render_header(
             .w_fill()
             .justify_between()
             .items_center()
-            .px(22.0 * scale)
+            .pl(22.0 * scale)
+            .pr(38.0 * scale)
             .pt(18.0 * scale)
             .pb(14.0 * scale),
     )
@@ -242,21 +243,27 @@ pub fn render_header(
             .container(
                 Style::column()
                     .items_center()
+                    .justify_center()
                     .gap(2.0 * scale)
-                    .px(6.0 * scale)
-                    .py(2.0 * scale)
+                    .px(10.0 * scale)
+                    .py(4.0 * scale)
                     .rounded(10.0 * scale),
             )
             .children_with_response(|ui| {
-                ui.canvas(50.0 * scale, 44.0 * scale).paint(|p| {
-                    paint_weather_icon(p, kind);
-                });
+                ui.canvas(50.0 * scale, 44.0 * scale)
+                    .pointer_events_none()
+                    .paint(|p| {
+                        paint_weather_icon(p, kind);
+                    });
                 ui.text(&temp_str)
                     .text_size(14.0 * scale)
                     .font_medium()
                     .text_color(theme::TEXT_SECONDARY);
             });
 
+        if resp.hovered() {
+            ui.set_cursor(CursorIcon::Pointer);
+        }
         if resp.clicked() {
             action = HeaderAction::ToggleWeatherPopup;
         }
@@ -276,12 +283,56 @@ mod tests {
     struct HeaderHarness {
         weather: Option<WeatherData>,
         scale: f32,
+        toggle_clicks: usize,
     }
 
     impl App for HeaderHarness {
         fn ui(&mut self, ui: &mut Ui<'_>) {
             let now = Local.with_ymd_and_hms(2026, 12, 28, 16, 29, 51).unwrap();
-            render_header(ui, now, self.weather.as_ref(), self.scale);
+            if render_header(ui, now, self.weather.as_ref(), self.scale)
+                == HeaderAction::ToggleWeatherPopup
+            {
+                self.toggle_clicks += 1;
+            }
+        }
+    }
+
+    #[test]
+    fn weather_icon_and_temp_text_both_trigger_popup_with_pointer_cursor() {
+        let weather = Some(WeatherData {
+            city_name: "北京".into(),
+            temp_c: 2,
+            kind: WeatherKind::Clear,
+            condition_zh: "晴".into(),
+            updated_at_unix: 0,
+            feels_like_c: None,
+            humidity_pct: None,
+            wind_kmh: None,
+            daily: Vec::new(),
+        });
+
+        // Click on the sun icon center (~x=303, y=42) AND on the "2°C" text (~x=303, y=76)
+        for (px, py) in [(303.0_f32, 42.0_f32), (303.0_f32, 76.0_f32)] {
+            let mut target = Offscreen::new(theme::CARD_WIDTH, 110.0, 1.0).unwrap();
+            let mut ctx = Context::new(theme::build_theme());
+            let mut app = HeaderHarness {
+                weather: weather.clone(),
+                scale: 1.0,
+                toggle_clicks: 0,
+            };
+            ctx.frame(&mut target, &mut app);
+
+            ctx.input.pointer = Some((px, py));
+            ctx.input.pressed = true;
+            let out_hover = ctx.frame(&mut target, &mut app);
+            assert_eq!(out_hover.cursor, CursorIcon::Pointer);
+
+            ctx.input.released = true;
+            ctx.frame(&mut target, &mut app);
+            assert_eq!(
+                app.toggle_clicks, 1,
+                "click at ({px}, {py}) should toggle weather popup"
+            );
         }
     }
 
@@ -312,6 +363,7 @@ mod tests {
                     daily: Vec::new(),
                 }),
                 scale: 1.0,
+                toggle_clicks: 0,
             };
             ctx.frame(&mut target, &mut app);
             let snap = target.snapshot();

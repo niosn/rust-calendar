@@ -8,7 +8,6 @@ pub enum ToolbarAction {
     GoToday,
     PrevMonth,
     NextMonth,
-    OpenSettings,
 }
 
 pub fn render_toolbar(
@@ -38,8 +37,12 @@ pub fn render_toolbar(
             IconName::ChevronDown
         };
         let ym_btn = ui.button(&ym_label).ghost().icon_end(chevron);
-        let ym_resp = if scale < 1.25 { ym_btn.small() } else { ym_btn };
-        if ym_resp.clicked() {
+        let ym_resp = if scale < 1.25 {
+            ym_btn.small().response()
+        } else {
+            ym_btn.response()
+        };
+        if theme::pointer(ui, ym_resp).clicked() {
             action = ToolbarAction::ToggleMonthPicker;
         }
 
@@ -48,21 +51,27 @@ pub fn render_toolbar(
                 if !is_current_month {
                     let today_btn = ui.button("今天").ghost();
                     let today_resp = if scale < 1.25 {
-                        today_btn.small()
+                        today_btn.small().response()
                     } else {
-                        today_btn
+                        today_btn.response()
                     };
-                    if today_resp.clicked() {
+                    if theme::pointer(ui, today_resp).clicked() {
                         action = ToolbarAction::GoToday;
                     }
                 }
+
                 let prev_btn = ui
                     .button("上一月")
                     .ghost()
                     .icon(IconName::ChevronLeft)
                     .icon_only()
                     .tooltip("上一月");
-                if (if scale < 1.25 { prev_btn.small() } else { prev_btn }).clicked() {
+                let prev_resp = if scale < 1.25 {
+                    prev_btn.small().response()
+                } else {
+                    prev_btn.response()
+                };
+                if theme::pointer(ui, prev_resp).clicked() {
                     action = ToolbarAction::PrevMonth;
                 }
 
@@ -72,18 +81,13 @@ pub fn render_toolbar(
                     .icon(IconName::ChevronRight)
                     .icon_only()
                     .tooltip("下一月");
-                if (if scale < 1.25 { next_btn.small() } else { next_btn }).clicked() {
+                let next_resp = if scale < 1.25 {
+                    next_btn.small().response()
+                } else {
+                    next_btn.response()
+                };
+                if theme::pointer(ui, next_resp).clicked() {
                     action = ToolbarAction::NextMonth;
-                }
-
-                let set_btn = ui
-                    .button("设置")
-                    .ghost()
-                    .icon(IconName::Settings)
-                    .icon_only()
-                    .tooltip("软件设置");
-                if (if scale < 1.25 { set_btn.small() } else { set_btn }).clicked() {
-                    action = ToolbarAction::OpenSettings;
                 }
             });
     });
@@ -110,30 +114,30 @@ pub fn render_month_picker(
     .children(|ui| {
         ui.container(Style::row().w_fill().items_center().justify_between())
             .children(|ui| {
-                if ui
+                let prev_y = ui
                     .button("上一年")
                     .ghost()
                     .small()
                     .icon(IconName::ChevronLeft)
                     .icon_only()
                     .tooltip("上一年")
-                    .clicked()
-                {
+                    .response();
+                if theme::pointer(ui, prev_y).clicked() {
                     *picker_year = (*picker_year - 1).max(1901);
                 }
                 ui.text(format!("{}年", *picker_year))
                     .text_size(16.0 * scale)
                     .font_semibold()
                     .text_color(theme::TEXT_PRIMARY);
-                if ui
+                let next_y = ui
                     .button("下一年")
                     .ghost()
                     .small()
                     .icon(IconName::ChevronRight)
                     .icon_only()
                     .tooltip("下一年")
-                    .clicked()
-                {
+                    .response();
+                if theme::pointer(ui, next_y).clicked() {
                     *picker_year = (*picker_year + 1).min(2099);
                 }
             });
@@ -145,11 +149,11 @@ pub fn render_month_picker(
                     let label = format!("{m}月");
                     let btn = ui.button(&label).w_fill();
                     let resp = if is_selected {
-                        btn.primary()
+                        btn.primary().response()
                     } else {
-                        btn.ghost()
+                        btn.ghost().response()
                     };
-                    if resp.clicked() {
+                    if theme::pointer(ui, resp).clicked() {
                         picked = Some((*picker_year, m));
                     }
                 }

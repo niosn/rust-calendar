@@ -21,7 +21,7 @@ use crate::ui::weather_popup::{WeatherPopupAction, render_weather_popup};
 use crate::weather::client::{fetch_weather, search_cities};
 use crate::weather::{CityResult, WeatherData, load_weather_cache, save_weather_cache};
 use chrono::{DateTime, Datelike, Local, NaiveDate, TimeZone, Utc};
-use cpui::{App, AppControl, Bitmap, Color, Key, Options, Style, Ui, Waker, Window};
+use cpui::{App, AppControl, Bitmap, IconName, Key, Options, Style, Ui, Waker, Window};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
@@ -116,6 +116,7 @@ pub struct CalendarApp {
     pending_toggle_weather: bool,
     pending_hide_weather: bool,
     pending_resize_calendar: bool,
+    pending_show_calendar_preview: bool,
     pending_quit: bool,
     pending_phys_pos: Option<(i32, i32)>,
     pending_weather_phys_pos: Option<(i32, i32)>,
@@ -171,6 +172,7 @@ impl CalendarApp {
             pending_toggle_weather: false,
             pending_hide_weather: false,
             pending_resize_calendar: false,
+            pending_show_calendar_preview: false,
             pending_quit: false,
             pending_phys_pos: None,
             pending_weather_phys_pos: None,
@@ -326,7 +328,7 @@ impl CalendarApp {
             let clamped_h = base_win_h.min(max_logical_h);
             let phys_w = (clamped_w as f64 * dpi).round() as i32;
             let phys_h = (clamped_h as f64 * dpi).round() as i32;
-            let gap = (6.0 * dpi).round() as i32;
+            let gap = 0;
             let (px, py) = compute_popup_position(clock, work, phys_w, phys_h, gap);
             let lx = (px as f64 / dpi) as f32;
             let ly = (py as f64 / dpi) as f32;
@@ -354,6 +356,15 @@ impl CalendarApp {
     }
 
     fn show_popup(&mut self, app: &mut AppControl<'_>, anchor: Option<RectPx>) {
+        self.show_popup_with_focus(app, anchor, true);
+    }
+
+    fn show_popup_with_focus(
+        &mut self,
+        app: &mut AppControl<'_>,
+        anchor: Option<RectPx>,
+        focus: bool,
+    ) {
         let today = Local::now().date_naive();
         if today != self.last_known_today {
             self.last_known_today = today;
@@ -376,7 +387,9 @@ impl CalendarApp {
         match plan_window_show(app.windows().contains(&win)) {
             WindowShowPlan::ShowAndMoveInPlace => {
                 app.show_window(win);
-                app.focus_window(win);
+                if focus {
+                    app.focus_window(win);
+                }
                 self.pending_resize_calendar = true;
                 let actual_rect = phys_pos.and_then(|(px, py)| {
                     self.platform
@@ -396,7 +409,7 @@ impl CalendarApp {
                     .transparent(true)
                     .always_on_top(true)
                     .skip_taskbar(true)
-                    .focused(true)
+                    .focused(focus)
                     .visible(true)
                     .theme(theme::build_theme());
                 if let Some(icon) = self.app_icon.clone() {
@@ -408,7 +421,9 @@ impl CalendarApp {
                     opts = opts.centered();
                 }
                 app.open_window(win, opts);
-                app.focus_window(win);
+                if focus {
+                    app.focus_window(win);
+                }
                 self.pending_phys_pos = phys_pos;
                 if let Some(p) = &self.platform {
                     p.set_popup_state(true, fallback_phys_rect);
@@ -446,7 +461,7 @@ impl CalendarApp {
                 ));
             let phys_w = (ww as f64 * dpi).round() as i32;
             let phys_h = (wh as f64 * dpi).round() as i32;
-            let gap = (4.0 * dpi).round() as i32;
+            let gap = -(theme::WINDOW_MARGIN as f64 * dpi).round() as i32;
             let (px, py) = compute_weather_popup_position(cal, work, phys_w, phys_h, gap);
             let lx = (px as f64 / dpi) as f32;
             let ly = (py as f64 / dpi) as f32;
@@ -580,13 +595,19 @@ impl CalendarApp {
 
     fn set_calendar_scale(&mut self, scale: f32) {
         let clamped = clamp_calendar_scale(scale);
-        if (self.config.calendar_scale - clamped).abs() < 0.002 {
-            return;
+        let changed = (self.config.calendar_scale - clamped).abs() >= 0.002;
+        if changed {
+            self.config.calendar_scale = clamped;
+            self.persist_config();
+            self.pending_resize_calendar = true;
         }
-        self.config.calendar_scale = clamped;
-        self.persist_config();
-        self.pending_resize_calendar = true;
-        if let Some(waker) = &self.waker {
+        // Always ensure calendar popup is visible while adjusting size so user can preview live
+        if !self.popup_visible {
+            self.pending_show_calendar_preview = true;
+        }
+        if (changed || self.pending_show_calendar_preview)
+            && let Some(waker) = &self.waker
+        {
             waker.wake();
         }
     }
@@ -627,13 +648,21 @@ impl CalendarApp {
                 ui.container(
                     Style::column()
                         .fill()
-                        .bg(theme::BG_CARD)
                         .rounded(16.0 * scale)
-                        .border(1, theme::BORDER_CARD)
-                        .shadow(10, 2, Color::hex(0x0F172A).alpha(0.14))
-                        .overflow_hidden(),
+                        .box_shadow(theme::popup_ambient_shadow()),
                 )
                 .children(|ui| {
+                    ui.container(
+                        Style::stack()
+                            .fill()
+                            .bg(theme::BG_CARD)
+                            .rounded(16.0 * scale)
+                            .border(1, theme::BORDER_CARD)
+                            .box_shadow(theme::popup_key_shadow())
+                            .overflow_hidden(),
+                    )
+                    .children(|ui| {
+                        ui.container(Style::column().fill()).children(|ui| {
                     if render_header(ui, now, self.weather.as_ref(), scale)
                         == HeaderAction::ToggleWeatherPopup
                     {
@@ -702,7 +731,67 @@ impl CalendarApp {
                                 self.selected_date = d;
                             }
                         }
-                        ToolbarAction::OpenSettings => {
+                    }
+
+                    ui.container(Style::column().w_fill().h_fill())
+                        .children(|ui| match self.body_mode {
+                            CalendarBodyMode::Calendar => {
+                                let grid = build_month_grid(
+                                    self.view_year,
+                                    self.view_month,
+                                    today,
+                                    self.selected_date,
+                                    &self.holidays,
+                                );
+                                if let Some(clicked) = grid::render_calendar_grid(ui, &grid, scale)
+                                {
+                                    self.selected_date = clicked;
+                                    self.view_year = clicked.year();
+                                    self.view_month = clicked.month();
+                                }
+                            }
+                            CalendarBodyMode::MonthPicker => {
+                                if let Some((y, m)) = render_month_picker(
+                                    ui,
+                                    &mut self.picker_year,
+                                    self.view_year,
+                                    self.view_month,
+                                    scale,
+                                ) {
+                                    let (_, _, clamped_day) =
+                                        shift_month(y, m, self.selected_date.day(), 0);
+                                    self.view_year = y;
+                                    self.view_month = m;
+                                    if let Some(d) = NaiveDate::from_ymd_opt(y, m, clamped_day) {
+                                        self.selected_date = d;
+                                    }
+                                    self.body_mode = CalendarBodyMode::Calendar;
+                                }
+                            }
+                        });
+
+                        });
+
+                        let corner_inset = 10.0 * scale;
+                        let btn_size = 24.0 * scale;
+                        let (_, settings_resp) = ui
+                            .container(
+                                Style::row()
+                                    .absolute()
+                                    .top(corner_inset)
+                                    .right(corner_inset)
+                                    .size(btn_size, btn_size)
+                                    .rounded(btn_size * 0.5)
+                                    .items_center()
+                                    .justify_center(),
+                            )
+                            .hover(|s| s.bg(theme::CELL_HOVER_BG))
+                            .children_with_response(|ui| {
+                                ui.icon(IconName::Gear)
+                                    .size(14.5 * scale)
+                                    .text_color(theme::ICON_SUBTLE);
+                            });
+                        if theme::pointer(ui, settings_resp).clicked() {
                             self.pending_open_settings = true;
                             if self.config.auto_hide_on_blur {
                                 self.pending_hide = true;
@@ -711,40 +800,7 @@ impl CalendarApp {
                                 waker.wake();
                             }
                         }
-                    }
-
-                    match self.body_mode {
-                        CalendarBodyMode::Calendar => {
-                            let grid = build_month_grid(
-                                self.view_year,
-                                self.view_month,
-                                today,
-                                self.selected_date,
-                                &self.holidays,
-                            );
-                            if let Some(clicked) = grid::render_calendar_grid(ui, &grid, scale) {
-                                self.selected_date = clicked;
-                            }
-                        }
-                        CalendarBodyMode::MonthPicker => {
-                            if let Some((y, m)) = render_month_picker(
-                                ui,
-                                &mut self.picker_year,
-                                self.view_year,
-                                self.view_month,
-                                scale,
-                            ) {
-                                let (_, _, clamped_day) =
-                                    shift_month(y, m, self.selected_date.day(), 0);
-                                self.view_year = y;
-                                self.view_month = m;
-                                if let Some(d) = NaiveDate::from_ymd_opt(y, m, clamped_day) {
-                                    self.selected_date = d;
-                                }
-                                self.body_mode = CalendarBodyMode::Calendar;
-                            }
-                        }
-                    }
+                    });
                 });
             });
     }
@@ -857,15 +913,15 @@ impl App for CalendarApp {
             return;
         }
 
-        // Apply live resize when user adjusts scale slider in Settings
+        // Apply live resize when user adjusts scale slider in Settings.
+        // Reposition on the next frame after winit applies the new size so anchor stays crisp.
         if self.pending_resize_calendar {
             self.pending_resize_calendar = false;
             let geom = self.compute_calendar_target_geometry(None);
             ui.set_window_size(geom.win_w, geom.win_h);
             self.pending_phys_pos = geom.phys_pos;
-        }
-
-        if let Some((px, py)) = self.pending_phys_pos
+            ui.request_repaint();
+        } else if let Some((px, py)) = self.pending_phys_pos
             && let Some(p) = &self.platform
             && p.reposition_popup_window(POPUP_WINDOW_TITLE, px, py)
                 .is_some()
@@ -992,6 +1048,14 @@ impl App for CalendarApp {
             self.pending_hide = false;
             if self.popup_visible {
                 self.hide_popup(app);
+            }
+        }
+
+        if self.pending_show_calendar_preview {
+            self.pending_show_calendar_preview = false;
+            if !self.popup_visible {
+                // Open/show without stealing focus so dragging the size slider stays uninterrupted
+                self.show_popup_with_focus(app, None, false);
             }
         }
 
@@ -1198,6 +1262,18 @@ mod tests {
     }
 
     #[test]
+    fn adjusting_scale_requests_calendar_preview_when_hidden() {
+        let mut app = CalendarApp::new(false);
+        app.data_dir = std::env::temp_dir().join("rust_calendar_preview_test");
+        app.popup_visible = false;
+        app.set_calendar_scale(1.3);
+        assert!(app.pending_resize_calendar);
+        assert!(app.pending_show_calendar_preview);
+        assert!((app.config.calendar_scale - 1.3).abs() < 0.001);
+        let _ = std::fs::remove_dir_all(&app.data_dir);
+    }
+
+    #[test]
     fn disabling_takeover_forces_tray_icon_on_and_blocks_hiding() {
         let mut app = CalendarApp::new(false);
         app.data_dir = std::env::temp_dir().join("rust_calendar_tray_guard_app");
@@ -1339,8 +1415,13 @@ mod tests {
         cal_app.view_month = 12;
         cal_app.selected_date = NaiveDate::from_ymd_opt(2026, 12, 28).unwrap();
 
+        let preview_theme = cpui::Theme {
+            background: cpui::Color::hex(0xEEF1F6),
+            ..theme::build_theme()
+        };
+
         let mut target = Offscreen::new(sw, sh, 2.0).unwrap();
-        let mut ctx = Context::new(theme::build_theme());
+        let mut ctx = Context::new(preview_theme);
         let mut harness = CardSnapshotHarness { app: cal_app, now };
         ctx.frame(&mut target, &mut harness);
         let snap = target.snapshot();
@@ -1382,7 +1463,7 @@ mod tests {
         w_app.config.city_name = "北京".into();
         w_app.weather = Some(sample_weather);
         let mut wt = Offscreen::new(ww, wh, 2.0).unwrap();
-        let mut wctx = Context::new(theme::build_theme());
+        let mut wctx = Context::new(preview_theme);
         let mut wharness = WeatherPopupSnapshotHarness { app: w_app };
         wctx.frame(&mut wt, &mut wharness);
         let wsnap = wt.snapshot();

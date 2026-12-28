@@ -23,6 +23,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     MSLLHOOKSTRUCT, SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOSIZE, SetWindowPos, SetWindowsHookExW,
     SystemParametersInfoW, TranslateMessage, UnhookWindowsHookEx, WH_MOUSE_LL,
     WINEVENT_OUTOFCONTEXT, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_RBUTTONDOWN,
+    WindowFromPoint,
 };
 
 static HOOK_STATE: OnceLock<Mutex<Option<Arc<PlatformSharedState>>>> = OnceLock::new();
@@ -231,6 +232,18 @@ pub fn query_primary_clock_anchor() -> Option<(RectPx, RectPx, f64)> {
     Some((clock, work, dpi))
 }
 
+fn is_point_on_our_process(x: i32, y: i32) -> bool {
+    unsafe {
+        let hwnd = WindowFromPoint(POINT { x, y });
+        if hwnd.is_null() {
+            return false;
+        }
+        let mut pid: u32 = 0;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        pid != 0 && pid == GetCurrentProcessId()
+    }
+}
+
 unsafe extern "system" fn low_level_mouse_proc(
     code: i32,
     wparam: WPARAM,
@@ -264,7 +277,8 @@ unsafe extern "system" fn low_level_mouse_proc(
                 let weather_popup_rect = shared.weather_popup_rect.lock().ok().and_then(|g| *g);
                 let tray_icon_rect = shared.tray_icon_rect.lock().ok().and_then(|g| *g);
                 let suppress_outside = !shared.auto_hide_on_blur.load(Ordering::Relaxed)
-                    || shared.suppress_outside_hide.load(Ordering::Relaxed);
+                    || shared.suppress_outside_hide.load(Ordering::Relaxed)
+                    || is_point_on_our_process(x, y);
                 let shift_held = unsafe { (GetAsyncKeyState(VK_SHIFT as i32) as u16 & 0x8000) != 0 };
 
                 let decision = if let Ok(mut tracker) = shared.tracker.lock() {

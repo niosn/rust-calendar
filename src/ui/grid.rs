@@ -6,6 +6,17 @@ use cpui::{Align, Style, Ui};
 
 const WEEKDAYS: [&str; 7] = ["一", "二", "三", "四", "五", "六", "日"];
 
+pub(crate) fn subtitle_font_size(text: &str, scale: f32) -> f32 {
+    let base = match text.chars().count() {
+        0..=2 => 10.5,
+        3 => 10.0,
+        4 => 8.8,
+        5 => 7.8,
+        _ => 7.0,
+    };
+    base * scale
+}
+
 pub fn render_calendar_grid(
     ui: &mut Ui<'_>,
     grid: &MonthGrid,
@@ -13,13 +24,11 @@ pub fn render_calendar_grid(
 ) -> Option<NaiveDate> {
     let mut clicked_date = None;
 
-    let total_cells = grid.leading_blanks + grid.days.len();
-    let rows = total_cells.div_ceil(7);
-    let cell_h: f32 = (if rows <= 5 { 52.0 } else { 45.0 }) * scale;
-    let circle_d: f32 = (if rows <= 5 { 46.0 } else { 42.0 }) * scale;
+    let cell_h: f32 = 47.0 * scale;
+    let circle_d: f32 = 43.5 * scale;
     let badge_d: f32 = 16.0 * scale;
 
-    ui.container(Style::column().w_fill().px(14.0 * scale).pb(12.0 * scale))
+    ui.container(Style::column().w_fill().px(14.0 * scale).pb(9.0 * scale))
         .children(|ui| {
             ui.container(
                 Style::grid_cols(7)
@@ -41,13 +50,6 @@ pub fn render_calendar_grid(
 
             ui.container(Style::grid_cols(7).w_fill().gap(0))
                 .children(|ui| {
-                    for blank_idx in 0..grid.leading_blanks {
-                        ui.key(("blank", blank_idx), |ui| {
-                            ui.container(Style::column().w_fill().h(cell_h))
-                                .children(|_| {});
-                        });
-                    }
-
                     for cell in &grid.days {
                         ui.key(cell.date, |ui| {
                             let (_, resp) = ui
@@ -66,33 +68,51 @@ pub fn render_calendar_grid(
                                         .justify_center()
                                         .gap(1.0 * scale);
 
-                                    if cell.is_selected {
+                                    if cell.is_selected && cell.is_current_month {
                                         circle_style = circle_style.bg(theme::ACCENT_BLUE);
                                     } else if cell.is_today {
+                                        let ring_color = if cell.is_current_month {
+                                            theme::TODAY_RING
+                                        } else {
+                                            theme::TODAY_RING.alpha(0.55)
+                                        };
                                         circle_style =
-                                            circle_style.border(1.5 * scale, theme::TODAY_RING);
+                                            circle_style.border(1.5 * scale, ring_color);
                                     }
 
-                                    let day_color = if cell.is_selected {
+                                    let is_highlight = cell.is_selected && cell.is_current_month;
+                                    let day_color = if is_highlight {
                                         theme::BG_CARD
+                                    } else if !cell.is_current_month {
+                                        if cell.is_weekend {
+                                            theme::WEEKEND_RED.alpha(0.42)
+                                        } else {
+                                            theme::TEXT_MUTED.alpha(0.52)
+                                        }
                                     } else if cell.is_weekend {
                                         theme::WEEKEND_RED
                                     } else {
                                         theme::TEXT_PRIMARY
                                     };
 
-                                    let sub_color = if cell.is_selected {
+                                    let sub_color = if is_highlight {
                                         theme::BG_CARD
                                     } else {
-                                        match cell.subtitle_kind {
+                                        let base = match cell.subtitle_kind {
                                             SubtitleKind::Festival | SubtitleKind::SolarTerm => {
                                                 theme::FESTIVAL_BLUE
                                             }
                                             SubtitleKind::ShuJiuOrSanFu => theme::SHUJIU_TEAL,
                                             SubtitleKind::Lunar => theme::TEXT_MUTED,
+                                        };
+                                        if cell.is_current_month {
+                                            base
+                                        } else {
+                                            base.alpha(0.45)
                                         }
                                     };
 
+                                    let sub_size = subtitle_font_size(&cell.subtitle, scale);
                                     ui.container(circle_style).children(|ui| {
                                         ui.text(cell.day)
                                             .text_size(17.0 * scale)
@@ -101,10 +121,11 @@ pub fn render_calendar_grid(
                                             .text_color(day_color)
                                             .text_align(Align::Center);
                                         ui.text(&cell.subtitle)
-                                            .text_size(10.5 * scale)
+                                            .text_size(sub_size)
                                             .line_height(13.0 * scale)
                                             .text_color(sub_color)
-                                            .text_align(Align::Center);
+                                            .text_align(Align::Center)
+                                            .truncate();
                                     });
 
                                     if let Some(badge) = cell.badge {
@@ -116,6 +137,11 @@ pub fn render_calendar_grid(
                                                 ("班", theme::BADGE_WORK_BG, theme::BADGE_WORK_FG)
                                             }
                                         };
+                                        let (bg, fg) = if cell.is_current_month {
+                                            (bg, fg)
+                                        } else {
+                                            (bg.alpha(0.5), fg.alpha(0.5))
+                                        };
                                         let mut badge_style = Style::row()
                                             .absolute()
                                             .top(1.0 * scale)
@@ -125,7 +151,7 @@ pub fn render_calendar_grid(
                                             .bg(bg)
                                             .items_center()
                                             .justify_center();
-                                        if cell.is_selected {
+                                        if is_highlight {
                                             badge_style =
                                                 badge_style.border(1.0 * scale, theme::BG_CARD);
                                         }
@@ -140,7 +166,7 @@ pub fn render_calendar_grid(
                                     }
                                 });
 
-                            if resp.clicked() {
+                            if theme::pointer(ui, resp).clicked() {
                                 clicked_date = Some(cell.date);
                             }
                         });
@@ -168,6 +194,18 @@ mod tests {
         fn ui(&mut self, ui: &mut Ui<'_>) {
             render_calendar_grid(ui, &self.grid, self.scale);
         }
+    }
+
+    #[test]
+    fn subtitle_font_size_shrinks_for_longer_labels() {
+        let s2 = subtitle_font_size("冬至", 1.0);
+        let s3 = subtitle_font_size("平安夜", 1.0);
+        let s4 = subtitle_font_size("艾滋病日", 1.0);
+        let s5 = subtitle_font_size("世界地球日", 1.0);
+        assert!(s2 > s3);
+        assert!(s3 > s4);
+        assert!(s4 > s5);
+        assert!((subtitle_font_size("艾滋病日", 1.5) - s4 * 1.5).abs() < 0.01);
     }
 
     #[test]
