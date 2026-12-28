@@ -261,6 +261,7 @@ unsafe extern "system" fn low_level_mouse_proc(
                     None
                 };
                 let popup_rect = shared.popup_rect.lock().ok().and_then(|g| *g);
+                let weather_popup_rect = shared.weather_popup_rect.lock().ok().and_then(|g| *g);
                 let tray_icon_rect = shared.tray_icon_rect.lock().ok().and_then(|g| *g);
                 let suppress_outside = !shared.auto_hide_on_blur.load(Ordering::Relaxed)
                     || shared.suppress_outside_hide.load(Ordering::Relaxed);
@@ -276,6 +277,7 @@ unsafe extern "system" fn low_level_mouse_proc(
                             suppress_outside,
                             clock_rect,
                             popup_rect,
+                            weather_popup_rect,
                             tray_icon_rect,
                         ),
                         WM_LBUTTONUP => {
@@ -288,6 +290,7 @@ unsafe extern "system" fn low_level_mouse_proc(
                             suppress_outside,
                             clock_rect,
                             popup_rect,
+                            weather_popup_rect,
                             tray_icon_rect,
                         ),
                     }

@@ -1,0 +1,399 @@
+use crate::calendar::lunar::weekday_zh;
+use crate::ui::header::paint_weather_icon;
+use crate::ui::theme;
+use crate::weather::{DailyForecast, WeatherData, WeatherKind};
+use chrono::{Datelike, NaiveDate};
+use cpui::{Align, Color, ColorStop, GradientShape, IconName, Rect, Style, Ui};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WeatherPopupAction {
+    None,
+    Refresh,
+    Close,
+}
+
+fn format_day_label(date_str: &str, idx: usize, today: NaiveDate) -> (String, String) {
+    if let Ok(parsed) = NaiveDate::parse_from_str(date_str, "%Y-%m-%d") {
+        let md = format!("{:02}/{:02}", parsed.month(), parsed.day());
+        let label = if parsed == today {
+            "今天".to_string()
+        } else if today.succ_opt() == Some(parsed) {
+            "明天".to_string()
+        } else {
+            weekday_zh(parsed.weekday()).to_string()
+        };
+        (label, md)
+    } else {
+        let label = match idx {
+            0 => "今天".to_string(),
+            1 => "明天".to_string(),
+            _ => format!("第{}天", idx + 1),
+        };
+        (label, date_str.to_string())
+    }
+}
+
+fn render_temp_bar(ui: &mut Ui<'_>, min_c: i32, max_c: i32, week_min: i32, week_max: i32) {
+    let span = (week_max - week_min).max(1) as f32;
+    let start_frac = ((min_c - week_min) as f32 / span).clamp(0.0, 1.0);
+    let end_frac = ((max_c - week_min) as f32 / span).clamp(start_frac, 1.0);
+
+    ui.canvas(62, 10).paint(move |p| {
+        let (w, h) = p.size();
+        let bar_h = 5.0;
+        let y = (h - bar_h) * 0.5;
+        p.rounded(Rect::new(0.0, y, w, bar_h), bar_h * 0.5, Color::hex(0xEDF1F7));
+
+        let x0 = start_frac * w;
+        let seg_w = ((end_frac - start_frac) * w).max(8.0).min(w - x0);
+        p.fill_gradient(
+            Rect::new(x0, y, seg_w, bar_h),
+            bar_h * 0.5,
+            GradientShape::Linear(90.0),
+            &[
+                ColorStop::new(Color::hex(0x4EA1FF), 0.0),
+                ColorStop::new(Color::hex(0xFFB020), 1.0),
+            ],
+        );
+    });
+}
+
+fn render_daily_row(
+    ui: &mut Ui<'_>,
+    day: &DailyForecast,
+    idx: usize,
+    today: NaiveDate,
+    week_min: i32,
+    week_max: i32,
+) {
+    let (label, md) = format_day_label(&day.date, idx, today);
+    let is_today = label == "今天";
+
+    let mut row_style = Style::row()
+        .w_fill()
+        .items_center()
+        .justify_between()
+        .px(10)
+        .py(5)
+        .rounded(8);
+    if is_today {
+        row_style = row_style.bg(theme::SURFACE_SOFT);
+    }
+
+    ui.container(row_style).children(|ui| {
+        // Day + MM/DD
+        ui.container(Style::row().w(68).items_center().gap(5))
+            .children(|ui| {
+                ui.text(&label)
+                    .text_size(12.5)
+                    .font_medium()
+                    .text_color(if is_today {
+                        theme::ACCENT_BLUE
+                    } else {
+                        theme::TEXT_PRIMARY
+                    });
+                ui.text(&md)
+                    .text_size(11)
+                    .text_color(theme::TEXT_MUTED);
+            });
+
+        // Icon + condition + rain prob
+        ui.container(Style::row().w(98).items_center().gap(5))
+            .children(|ui| {
+                let kind = day.kind;
+                ui.canvas(24, 22).paint(move |p| {
+                    paint_weather_icon(p, kind);
+                });
+                ui.text(&day.condition_zh)
+                    .text_size(11.5)
+                    .text_color(theme::TEXT_SECONDARY)
+                    .truncate();
+                if let Some(prob) = day.precip_prob_pct
+                    && prob >= 10
+                {
+                    ui.text(format!("{prob}%"))
+                        .text_size(10.5)
+                        .text_color(theme::FESTIVAL_BLUE);
+                }
+            });
+
+        // Min - Bar - Max
+        ui.container(Style::row().items_center().gap(5))
+            .children(|ui| {
+                ui.text(format!("{}°", day.temp_min_c))
+                    .text_size(12)
+                    .tabular_nums(true)
+                    .text_color(theme::TEXT_MUTED)
+                    .text_align(Align::End)
+                    .w(24);
+                render_temp_bar(ui, day.temp_min_c, day.temp_max_c, week_min, week_max);
+                ui.text(format!("{}°", day.temp_max_c))
+                    .text_size(12)
+                    .font_medium()
+                    .tabular_nums(true)
+                    .text_color(theme::TEXT_PRIMARY)
+                    .text_align(Align::End)
+                    .w(24);
+            });
+    });
+}
+
+pub fn render_weather_popup(
+    ui: &mut Ui<'_>,
+    city_name: &str,
+    weather: Option<&WeatherData>,
+    today: NaiveDate,
+) -> WeatherPopupAction {
+    let mut action = WeatherPopupAction::None;
+
+    ui.container(Style::column().fill().p(theme::WINDOW_MARGIN))
+        .children(|ui| {
+            ui.container(
+                Style::column()
+                    .fill()
+                    .bg(theme::BG_CARD)
+                    .rounded(16)
+                    .border(1, theme::BORDER_CARD)
+                    .shadow(10, 2, Color::hex(0x0F172A).alpha(0.14))
+                    .overflow_hidden(),
+            )
+            .children(|ui| {
+                // Header: city + live weather + refresh/close buttons
+                ui.container(
+                    Style::row()
+                        .w_fill()
+                        .justify_between()
+                        .items_start()
+                        .px(16)
+                        .pt(14)
+                        .pb(10),
+                )
+                .children(|ui| {
+                    let kind = weather.map(|w| w.kind).unwrap_or(WeatherKind::Clear);
+                    ui.container(Style::row().items_center().gap(10))
+                        .children(|ui| {
+                            ui.canvas(42, 38).paint(move |p| {
+                                paint_weather_icon(p, kind);
+                            });
+                            ui.container(Style::column().gap(2)).children(|ui| {
+                                ui.container(Style::row().items_baseline().gap(6))
+                                    .children(|ui| {
+                                        ui.text(city_name)
+                                            .text_size(15)
+                                            .font_semibold()
+                                            .text_color(theme::TEXT_PRIMARY);
+                                        if let Some(w) = weather {
+                                            ui.text(format!("{}°C", w.temp_c))
+                                                .text_size(18)
+                                                .font_bold()
+                                                .tabular_nums(true)
+                                                .text_color(theme::ACCENT_BLUE);
+                                            ui.text(&w.condition_zh)
+                                                .text_size(12)
+                                                .text_color(theme::TEXT_SECONDARY);
+                                        }
+                                    });
+
+                                let mut details = Vec::new();
+                                if let Some(w) = weather {
+                                    if let Some(fl) = w.feels_like_c {
+                                        details.push(format!("体感 {fl}°C"));
+                                    }
+                                    if let Some(hum) = w.humidity_pct {
+                                        details.push(format!("湿度 {hum}%"));
+                                    }
+                                    if let Some(wind) = w.wind_kmh {
+                                        details.push(format!("风速 {:.0}km/h", wind));
+                                    }
+                                }
+                                let detail_str = if details.is_empty() {
+                                    "实时天气数据".to_string()
+                                } else {
+                                    details.join(" · ")
+                                };
+                                ui.text(&detail_str)
+                                    .text_size(11)
+                                    .text_color(theme::TEXT_MUTED);
+                            });
+                        });
+
+                    ui.container(Style::row().items_center().gap(2))
+                        .children(|ui| {
+                            if ui
+                                .button("刷新")
+                                .ghost()
+                                .small()
+                                .icon(IconName::Refresh)
+                                .icon_only()
+                                .tooltip("刷新天气")
+                                .clicked()
+                            {
+                                action = WeatherPopupAction::Refresh;
+                            }
+                            if ui.button("×").ghost().small().clicked() {
+                                action = WeatherPopupAction::Close;
+                            }
+                        });
+                });
+
+                // Thin divider
+                ui.container(Style::row().w_fill().px(16)).children(|ui| {
+                    ui.container(Style::row().w_fill().h(1).bg(theme::DIVIDER))
+                        .children(|_| {});
+                });
+
+                // 7-day forecast section
+                ui.container(Style::column().w_fill().px(12).pt(10).pb(12).gap(4))
+                    .children(|ui| {
+                        ui.container(Style::row().w_fill().px(6).pb(4))
+                            .children(|ui| {
+                                ui.text("未来 7 天天气预报（含今天）")
+                                    .text_size(12)
+                                    .font_medium()
+                                    .text_color(theme::TEXT_MUTED);
+                            });
+
+                        if let Some(w) = weather
+                            && !w.daily.is_empty()
+                        {
+                            let week_min = w
+                                .daily
+                                .iter()
+                                .map(|d| d.temp_min_c)
+                                .min()
+                                .unwrap_or(0);
+                            let week_max = w
+                                .daily
+                                .iter()
+                                .map(|d| d.temp_max_c)
+                                .max()
+                                .unwrap_or(10);
+
+                            for (idx, day) in w.daily.iter().take(7).enumerate() {
+                                ui.key(("daily_row", idx), |ui| {
+                                    render_daily_row(ui, day, idx, today, week_min, week_max);
+                                });
+                            }
+                        } else {
+                            ui.container(
+                                Style::column()
+                                    .w_fill()
+                                    .py(48)
+                                    .items_center()
+                                    .justify_center()
+                                    .gap(8),
+                            )
+                            .children(|ui| {
+                                ui.text("正在获取 7 天天气预报...")
+                                    .text_size(13)
+                                    .text_color(theme::TEXT_MUTED);
+                                if ui.button("立即刷新").outline().small().clicked() {
+                                    action = WeatherPopupAction::Refresh;
+                                }
+                            });
+                        }
+                    });
+            });
+        });
+
+    action
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cpui::{App, Context, Offscreen};
+
+    struct WeatherPopupHarness {
+        weather: WeatherData,
+    }
+
+    impl App for WeatherPopupHarness {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            let today = NaiveDate::from_ymd_opt(2026, 12, 28).unwrap();
+            render_weather_popup(ui, "北京", Some(&self.weather), today);
+        }
+    }
+
+    #[test]
+    fn weather_popup_renders_7_days_offscreen() {
+        let daily = vec![
+            DailyForecast {
+                date: "2026-12-28".into(),
+                kind: WeatherKind::Clear,
+                condition_zh: "晴".into(),
+                temp_min_c: -4,
+                temp_max_c: 5,
+                precip_prob_pct: Some(0),
+            },
+            DailyForecast {
+                date: "2026-12-29".into(),
+                kind: WeatherKind::PartlyCloudy,
+                condition_zh: "多云".into(),
+                temp_min_c: -5,
+                temp_max_c: 4,
+                precip_prob_pct: Some(10),
+            },
+            DailyForecast {
+                date: "2026-12-30".into(),
+                kind: WeatherKind::Cloudy,
+                condition_zh: "阴".into(),
+                temp_min_c: -3,
+                temp_max_c: 3,
+                precip_prob_pct: Some(20),
+            },
+            DailyForecast {
+                date: "2026-12-31".into(),
+                kind: WeatherKind::Rain,
+                condition_zh: "小雨".into(),
+                temp_min_c: -1,
+                temp_max_c: 4,
+                precip_prob_pct: Some(75),
+            },
+            DailyForecast {
+                date: "2027-01-01".into(),
+                kind: WeatherKind::Snow,
+                condition_zh: "小雪".into(),
+                temp_min_c: -8,
+                temp_max_c: -1,
+                precip_prob_pct: Some(60),
+            },
+            DailyForecast {
+                date: "2027-01-02".into(),
+                kind: WeatherKind::Clear,
+                condition_zh: "晴".into(),
+                temp_min_c: -6,
+                temp_max_c: 2,
+                precip_prob_pct: Some(0),
+            },
+            DailyForecast {
+                date: "2027-01-03".into(),
+                kind: WeatherKind::Fog,
+                condition_zh: "雾".into(),
+                temp_min_c: -4,
+                temp_max_c: 4,
+                precip_prob_pct: Some(5),
+            },
+        ];
+
+        let weather = WeatherData {
+            city_name: "北京".into(),
+            temp_c: 2,
+            kind: WeatherKind::Clear,
+            condition_zh: "晴".into(),
+            updated_at_unix: 0,
+            feels_like_c: Some(-1),
+            humidity_pct: Some(42),
+            wind_kmh: Some(11.0),
+            daily,
+        };
+
+        let w = theme::WEATHER_POPUP_WIDTH + theme::WINDOW_MARGIN * 2.0;
+        let h = theme::WEATHER_POPUP_HEIGHT + theme::WINDOW_MARGIN * 2.0;
+        let mut target = Offscreen::new(w, h, 2.0).unwrap();
+        let mut ctx = Context::new(theme::build_theme());
+        let mut app = WeatherPopupHarness { weather };
+        ctx.frame(&mut target, &mut app);
+        assert!(target.snapshot().pixels.iter().any(|&px| px != 0));
+    }
+}

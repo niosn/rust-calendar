@@ -1,6 +1,16 @@
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
+pub const MIN_CALENDAR_SCALE: f32 = 1.0;
+pub const MAX_CALENDAR_SCALE: f32 = 1.8;
+
+pub fn clamp_calendar_scale(scale: f32) -> f32 {
+    if !scale.is_finite() {
+        return MIN_CALENDAR_SCALE;
+    }
+    scale.clamp(MIN_CALENDAR_SCALE, MAX_CALENDAR_SCALE)
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
@@ -11,6 +21,7 @@ pub struct AppConfig {
     pub autostart_enabled: bool,
     pub show_tray_icon: bool,
     pub auto_hide_on_blur: bool,
+    pub calendar_scale: f32,
     pub last_holiday_sync_unix: Option<i64>,
 }
 
@@ -24,6 +35,7 @@ impl Default for AppConfig {
             autostart_enabled: false,
             show_tray_icon: true,
             auto_hide_on_blur: true,
+            calendar_scale: MIN_CALENDAR_SCALE,
             last_holiday_sync_unix: None,
         }
     }
@@ -42,7 +54,12 @@ pub fn load_config(path: &Path) -> AppConfig {
     let Ok(raw) = std::fs::read_to_string(path) else {
         return AppConfig::default();
     };
-    serde_json::from_str(&raw).unwrap_or_default()
+    let mut cfg: AppConfig = serde_json::from_str(&raw).unwrap_or_default();
+    cfg.calendar_scale = clamp_calendar_scale(cfg.calendar_scale);
+    if !cfg.takeover_enabled {
+        cfg.show_tray_icon = true;
+    }
+    cfg
 }
 
 pub fn save_config(path: &Path, config: &AppConfig) -> std::io::Result<()> {
@@ -70,6 +87,19 @@ mod tests {
         assert!(!cfg.autostart_enabled);
         assert!(cfg.show_tray_icon);
         assert!(cfg.auto_hide_on_blur);
+        assert_eq!(cfg.calendar_scale, 1.0);
+    }
+
+    #[test]
+    fn load_config_clamps_out_of_range_scale() {
+        let dir = std::env::temp_dir().join("rust_calendar_cfg_scale_clamp");
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("config.json");
+        std::fs::write(&path, r#"{"calendar_scale": 0.4}"#).unwrap();
+        assert_eq!(load_config(&path).calendar_scale, MIN_CALENDAR_SCALE);
+        std::fs::write(&path, r#"{"calendar_scale": 5.0}"#).unwrap();
+        assert_eq!(load_config(&path).calendar_scale, MAX_CALENDAR_SCALE);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -84,6 +114,18 @@ mod tests {
     }
 
     #[test]
+    fn load_config_forces_tray_icon_on_when_takeover_disabled() {
+        let dir = std::env::temp_dir().join("rust_calendar_cfg_tray_guard");
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("config.json");
+        std::fs::write(&path, r#"{"takeover_enabled": false, "show_tray_icon": false}"#).unwrap();
+        let cfg = load_config(&path);
+        assert!(!cfg.takeover_enabled);
+        assert!(cfg.show_tray_icon);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn save_and_reload_config_roundtrip() {
         let dir = std::env::temp_dir().join("rust_calendar_cfg_roundtrip");
         let _ = std::fs::remove_dir_all(&dir);
@@ -92,10 +134,11 @@ mod tests {
             city_name: "上海".into(),
             latitude: 31.2304,
             longitude: 121.4737,
-            takeover_enabled: false,
+            takeover_enabled: true,
             autostart_enabled: true,
             show_tray_icon: false,
             auto_hide_on_blur: false,
+            calendar_scale: 1.35,
             last_holiday_sync_unix: Some(1_798_446_598),
         };
         save_config(&path, &cfg).unwrap();

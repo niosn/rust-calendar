@@ -1,3 +1,4 @@
+use crate::config::{MAX_CALENDAR_SCALE, MIN_CALENDAR_SCALE};
 use crate::ui::theme;
 use crate::weather::CityResult;
 use cpui::{Align, Bitmap, IconName, Key, Style, Ui};
@@ -45,10 +46,11 @@ pub struct SettingsViewState<'a> {
     pub show_tray_icon: bool,
     pub auto_hide_on_blur: bool,
     pub takeover_enabled: bool,
+    pub calendar_scale: f32,
     pub app_icon: Option<&'a Bitmap>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum SettingsAction {
     None,
     SelectTab(SettingsTab),
@@ -60,18 +62,28 @@ pub enum SettingsAction {
     ToggleTrayIcon(bool),
     ToggleAutoHide(bool),
     ToggleTakeover(bool),
+    SetCalendarScale(f32),
     QuitApp,
 }
 
-fn render_switch_row(ui: &mut Ui<'_>, label: &str, value: bool) -> Option<bool> {
+fn render_switch_row(
+    ui: &mut Ui<'_>,
+    label: &str,
+    value: bool,
+    disabled: bool,
+) -> Option<bool> {
     let mut changed_to = None;
     ui.container(Style::row().w_fill().items_center().justify_between().py(2))
         .children(|ui| {
             ui.text(label)
                 .text_size(14)
-                .text_color(theme::TEXT_PRIMARY);
+                .text_color(if disabled {
+                    theme::TEXT_MUTED
+                } else {
+                    theme::TEXT_PRIMARY
+                });
             let mut v = value;
-            if ui.switch(&mut v, "").changed() {
+            if ui.switch(&mut v, "").disabled(disabled).changed() {
                 changed_to = Some(v);
             }
         });
@@ -108,48 +120,44 @@ pub fn render_settings_window(ui: &mut Ui<'_>, state: SettingsViewState<'_>) -> 
             .gap(12),
     )
     .children(|ui| {
-        // Left navigation sidebar (matches reference screenshot)
-        ui.container(
-            Style::column()
-                .w(124)
-                .h_fill()
-                .justify_between()
-                .py(2),
-        )
-        .children(|ui| {
-            ui.container(Style::column().w_fill().gap(4)).children(|ui| {
-                for tab in SettingsTab::ALL {
-                    let is_active = tab == state.active_tab;
-                    let mut item_style = Style::row()
-                        .w_fill()
-                        .h(38)
-                        .rounded(8)
-                        .items_center()
-                        .justify_center();
-                    if is_active {
-                        item_style = item_style.bg(theme::SETTINGS_SIDEBAR_ACTIVE);
-                    }
-                    let (_, resp) = ui.container(item_style).children_with_response(|ui| {
-                        let mut txt = ui
-                            .text(tab.label())
-                            .text_size(14)
-                            .text_color(theme::TEXT_PRIMARY)
-                            .text_align(Align::Center);
-                        if is_active {
-                            txt = txt.font_medium();
+        // Left navigation sidebar
+        ui.container(Style::column().w(124).h_fill().justify_between().py(2))
+            .children(|ui| {
+                ui.container(Style::column().w_fill().gap(4))
+                    .children(|ui| {
+                        for tab in SettingsTab::ALL {
+                            let is_active = tab == state.active_tab;
+                            let mut item_style = Style::row()
+                                .w_fill()
+                                .h(38)
+                                .rounded(8)
+                                .items_center()
+                                .justify_center();
+                            if is_active {
+                                item_style = item_style.bg(theme::SETTINGS_SIDEBAR_ACTIVE);
+                            }
+                            let (_, resp) =
+                                ui.container(item_style).children_with_response(|ui| {
+                                    let mut txt = ui
+                                        .text(tab.label())
+                                        .text_size(14)
+                                        .text_color(theme::TEXT_PRIMARY)
+                                        .text_align(Align::Center);
+                                    if is_active {
+                                        txt = txt.font_medium();
+                                    }
+                                    let _ = txt;
+                                });
+                            if resp.clicked() {
+                                action = SettingsAction::SelectTab(tab);
+                            }
                         }
-                        let _ = txt;
                     });
-                    if resp.clicked() {
-                        action = SettingsAction::SelectTab(tab);
-                    }
+
+                if ui.button("退出软件").ghost().small().w_fill().clicked() {
+                    action = SettingsAction::QuitApp;
                 }
             });
-
-            if ui.button("退出软件").ghost().small().w_fill().clicked() {
-                action = SettingsAction::QuitApp;
-            }
-        });
 
         // Right white rounded content panel
         ui.container(
@@ -166,31 +174,105 @@ pub fn render_settings_window(ui: &mut Ui<'_>, state: SettingsViewState<'_>) -> 
                 ui.container(Style::column().w_fill().p(16).gap(12))
                     .children(|ui| match state.active_tab {
                         SettingsTab::General => {
+                            let tray_locked = !state.takeover_enabled;
+                            let effective_tray = state.show_tray_icon || tray_locked;
+
                             render_section(ui, "启动与常驻", |ui| {
                                 if let Some(v) = render_switch_row(
                                     ui,
                                     "随系统自动运行",
                                     state.autostart_enabled,
+                                    false,
                                 ) {
                                     action = SettingsAction::ToggleAutostart(v);
                                 }
                                 if let Some(v) = render_switch_row(
                                     ui,
                                     "在系统托盘显示图标",
-                                    state.show_tray_icon,
+                                    effective_tray,
+                                    tray_locked,
                                 ) {
                                     action = SettingsAction::ToggleTrayIcon(v);
                                 }
+                                if tray_locked {
+                                    ui.text("已关闭任务栏时钟接管，托盘图标将保持开启以保留软件入口。")
+                                        .text_size(11.5)
+                                        .text_color(theme::FESTIVAL_BLUE);
+                                }
                             });
 
-                            render_section(ui, "窗口行为", |ui| {
+                            render_section(ui, "窗口行为与日历大小", |ui| {
                                 if let Some(v) = render_switch_row(
                                     ui,
                                     "失去焦点自动关闭日历窗口",
                                     state.auto_hide_on_blur,
+                                    false,
                                 ) {
                                     action = SettingsAction::ToggleAutoHide(v);
                                 }
+
+                                // Continuous stepless calendar size slider (current size = minimum 100%)
+                                ui.container(Style::column().w_fill().gap(6).pt(2))
+                                    .children(|ui| {
+                                        let pct = (state.calendar_scale * 100.0).round() as u32;
+                                        let cur_w =
+                                            (theme::CARD_WIDTH * state.calendar_scale).round() as u32;
+                                        let cur_h =
+                                            (theme::CARD_HEIGHT * state.calendar_scale).round() as u32;
+
+                                        ui.container(
+                                            Style::row()
+                                                .w_fill()
+                                                .items_center()
+                                                .justify_between(),
+                                        )
+                                        .children(|ui| {
+                                            ui.text("日历窗口大小")
+                                                .text_size(14)
+                                                .text_color(theme::TEXT_PRIMARY);
+                                            ui.container(Style::row().items_center().gap(8))
+                                                .children(|ui| {
+                                                    ui.text(format!("{pct}% ({cur_w}×{cur_h})"))
+                                                        .text_size(12.5)
+                                                        .tabular_nums(true)
+                                                        .text_color(theme::TEXT_SECONDARY);
+                                                    if state.calendar_scale
+                                                        > MIN_CALENDAR_SCALE + 0.005
+                                                        && ui.button("恢复默认").ghost().small().clicked()
+                                                    {
+                                                        action = SettingsAction::SetCalendarScale(
+                                                            MIN_CALENDAR_SCALE,
+                                                        );
+                                                    }
+                                                });
+                                        });
+
+                                        let mut scale = state.calendar_scale;
+                                        if ui
+                                            .slider(
+                                                &mut scale,
+                                                MIN_CALENDAR_SCALE..=MAX_CALENDAR_SCALE,
+                                            )
+                                            .changed()
+                                        {
+                                            action = SettingsAction::SetCalendarScale(scale);
+                                        }
+
+                                        ui.container(
+                                            Style::row()
+                                                .w_fill()
+                                                .items_center()
+                                                .justify_between(),
+                                        )
+                                        .children(|ui| {
+                                            ui.text("最小（默认 100%）")
+                                                .text_size(11)
+                                                .text_color(theme::TEXT_MUTED);
+                                            ui.text("最大（180%）")
+                                                .text_size(11)
+                                                .text_color(theme::TEXT_MUTED);
+                                        });
+                                    });
                             });
 
                             render_section(ui, "任务栏时钟接管", |ui| {
@@ -198,11 +280,12 @@ pub fn render_settings_window(ui: &mut Ui<'_>, state: SettingsViewState<'_>) -> 
                                     ui,
                                     "接管任务栏系统时钟点击",
                                     state.takeover_enabled,
+                                    false,
                                 ) {
                                     action = SettingsAction::ToggleTakeover(v);
                                 }
                                 ui.text(
-                                    "按住 Shift 点击系统时钟可打开原生界面；如同时运行优效日历请先关闭其时钟接管。隐藏托盘图标后，点击任务栏时钟或再次运行本程序即可打开日历。",
+                                    "按住 Shift 点击系统时钟可打开原生界面；如同时运行优效日历请先关闭其时钟接管。",
                                 )
                                 .text_size(11.5)
                                 .text_color(theme::TEXT_MUTED);
@@ -371,9 +454,11 @@ pub fn render_settings_window(ui: &mut Ui<'_>, state: SettingsViewState<'_>) -> 
                                                 .text_size(16)
                                                 .font_semibold()
                                                 .text_color(theme::TEXT_PRIMARY);
-                                            ui.text("版本 v0.1.0 · Rust + CPUI 纯 CPU 渲染轻量桌面日历")
-                                                .text_size(12)
-                                                .text_color(theme::TEXT_MUTED);
+                                            ui.text(
+                                                "版本 v0.2.0 · Rust + CPUI 纯 CPU 渲染轻量桌面日历",
+                                            )
+                                            .text_size(12)
+                                            .text_color(theme::TEXT_MUTED);
                                         });
                                     });
                                 ui.text(format!("数据目录：{}", state.data_dir_label))
@@ -398,45 +483,38 @@ mod tests {
     struct SettingsWindowHarness {
         tab: SettingsTab,
         query: String,
+        takeover: bool,
     }
 
     impl App for SettingsWindowHarness {
         fn ui(&mut self, ui: &mut Ui<'_>) {
-            let cities = [
-                CityResult {
-                    name: "上海".into(),
-                    admin1: "上海市".into(),
-                    country: "中国".into(),
-                    latitude: 31.23,
-                    longitude: 121.47,
-                },
-                CityResult {
-                    name: "深圳".into(),
-                    admin1: "广东省".into(),
-                    country: "中国".into(),
-                    latitude: 22.54,
-                    longitude: 114.05,
-                },
-            ];
+            let cities = [CityResult {
+                name: "上海".into(),
+                admin1: "上海市".into(),
+                country: "中国".into(),
+                latitude: 31.23,
+                longitude: 121.47,
+            }];
             render_settings_window(
                 ui,
                 SettingsViewState {
                     active_tab: self.tab,
                     covered_years: &[2026, 2027],
-                    last_sync_label: "2026-12-28 17:12",
+                    last_sync_label: "2026-12-28 17:41",
                     sync_status: "同步成功（2026年、2027年）",
                     syncing_holidays: false,
                     city_name: "北京",
                     city_query: &mut self.query,
                     city_results: &cities,
                     searching_city: false,
-                    weather_status: "找到 2 个城市，点击选择",
+                    weather_status: "",
                     system_status: "",
                     data_dir_label: "C:\\Users\\Demo\\AppData\\Roaming\\rust-calendar",
                     autostart_enabled: true,
-                    show_tray_icon: false,
+                    show_tray_icon: true,
                     auto_hide_on_blur: true,
-                    takeover_enabled: true,
+                    takeover_enabled: self.takeover,
+                    calendar_scale: 1.25,
                     app_icon: None,
                 },
             );
@@ -444,14 +522,21 @@ mod tests {
     }
 
     #[test]
-    fn settings_window_renders_all_tabs_offscreen() {
-        for tab in SettingsTab::ALL {
+    fn settings_window_renders_all_tabs_and_locked_tray_offscreen() {
+        for (tab, takeover) in [
+            (SettingsTab::General, true),
+            (SettingsTab::General, false),
+            (SettingsTab::Holiday, true),
+            (SettingsTab::Weather, true),
+            (SettingsTab::About, true),
+        ] {
             let mut target =
                 Offscreen::new(theme::SETTINGS_WIDTH, theme::SETTINGS_HEIGHT, 1.0).unwrap();
             let mut ctx = Context::new(theme::build_settings_theme());
             let mut app = SettingsWindowHarness {
                 tab,
                 query: "上海".into(),
+                takeover,
             };
             ctx.frame(&mut target, &mut app);
             assert!(target.snapshot().pixels.iter().any(|&px| px != 0));

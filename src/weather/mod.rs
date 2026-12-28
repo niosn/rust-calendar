@@ -14,6 +14,17 @@ pub enum WeatherKind {
     Thunder,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DailyForecast {
+    pub date: String,
+    pub kind: WeatherKind,
+    pub condition_zh: String,
+    pub temp_min_c: i32,
+    pub temp_max_c: i32,
+    #[serde(default)]
+    pub precip_prob_pct: Option<u32>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WeatherData {
     pub city_name: String,
@@ -21,6 +32,14 @@ pub struct WeatherData {
     pub kind: WeatherKind,
     pub condition_zh: String,
     pub updated_at_unix: i64,
+    #[serde(default)]
+    pub feels_like_c: Option<i32>,
+    #[serde(default)]
+    pub humidity_pct: Option<u32>,
+    #[serde(default)]
+    pub wind_kmh: Option<f32>,
+    #[serde(default)]
+    pub daily: Vec<DailyForecast>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -112,6 +131,17 @@ mod tests {
             kind: WeatherKind::Clear,
             condition_zh: "晴".into(),
             updated_at_unix: 1_798_446_598,
+            feels_like_c: Some(0),
+            humidity_pct: Some(42),
+            wind_kmh: Some(11.5),
+            daily: vec![DailyForecast {
+                date: "2026-12-28".into(),
+                kind: WeatherKind::Clear,
+                condition_zh: "晴".into(),
+                temp_min_c: -4,
+                temp_max_c: 5,
+                precip_prob_pct: Some(10),
+            }],
         };
         save_weather_cache(&path, &sample).unwrap();
         assert_eq!(load_weather_cache(&path), Some(sample));

@@ -83,6 +83,7 @@ impl ClockClickTracker {
         suppress_outside_hide: bool,
         clock_rect: Option<RectPx>,
         popup_rect: Option<RectPx>,
+        weather_popup_rect: Option<RectPx>,
         tray_icon_rect: Option<RectPx>,
     ) -> HookDecision {
         let on_clock = clock_rect.is_some_and(|r| r.contains(x, y));
@@ -94,8 +95,9 @@ impl ClockClickTracker {
 
         if popup_visible && !suppress_outside_hide {
             let inside_popup = popup_rect.is_some_and(|r| r.contains(x, y));
+            let inside_weather = weather_popup_rect.is_some_and(|r| r.contains(x, y));
             let on_tray_icon = tray_icon_rect.is_some_and(|r| r.contains(x, y));
-            if !inside_popup && !on_tray_icon {
+            if !inside_popup && !inside_weather && !on_tray_icon {
                 return HookDecision::PassAndEmit(HookEmit::HideOutside);
             }
         }
@@ -130,14 +132,16 @@ impl ClockClickTracker {
         suppress_outside_hide: bool,
         clock_rect: Option<RectPx>,
         popup_rect: Option<RectPx>,
+        weather_popup_rect: Option<RectPx>,
         tray_icon_rect: Option<RectPx>,
     ) -> HookDecision {
         self.pressed_on_clock = false;
         if popup_visible && !suppress_outside_hide {
             let inside_popup = popup_rect.is_some_and(|r| r.contains(x, y));
+            let inside_weather = weather_popup_rect.is_some_and(|r| r.contains(x, y));
             let on_clock = clock_rect.is_some_and(|r| r.contains(x, y));
             let on_tray_icon = tray_icon_rect.is_some_and(|r| r.contains(x, y));
-            if !inside_popup && !on_clock && !on_tray_icon {
+            if !inside_popup && !inside_weather && !on_clock && !on_tray_icon {
                 return HookDecision::PassAndEmit(HookEmit::HideOutside);
             }
         }
@@ -175,6 +179,7 @@ pub(crate) struct PlatformSharedState {
     pub suppress_outside_hide: AtomicBool,
     pub last_show_ms: AtomicU64,
     pub popup_rect: Mutex<Option<RectPx>>,
+    pub weather_popup_rect: Mutex<Option<RectPx>>,
     pub clock_rects: Mutex<Vec<RectPx>>,
     pub tray_icon_rect: Mutex<Option<RectPx>>,
     pub tracker: Mutex<ClockClickTracker>,
@@ -260,6 +265,19 @@ impl PlatformHandle {
         }
     }
 
+    pub fn set_weather_popup_state(&self, visible: bool, rect: Option<RectPx>) {
+        if visible {
+            self.shared.last_show_ms.store(now_millis(), Ordering::SeqCst);
+        }
+        if let Ok(mut guard) = self.shared.weather_popup_rect.lock() {
+            *guard = if visible { rect } else { None };
+        }
+    }
+
+    pub fn current_calendar_popup_rect(&self) -> Option<RectPx> {
+        self.shared.popup_rect.lock().ok().and_then(|g| *g)
+    }
+
     pub fn reposition_popup_window(&self, title: &str, phys_x: i32, phys_y: i32) -> Option<RectPx> {
         #[cfg(windows)]
         {
@@ -273,6 +291,47 @@ impl PlatformHandle {
         {
             let _ = (title, phys_x, phys_y);
             None
+        }
+    }
+
+    pub fn reposition_weather_window(
+        &self,
+        title: &str,
+        phys_x: i32,
+        phys_y: i32,
+    ) -> Option<RectPx> {
+        #[cfg(windows)]
+        {
+            let rect = win32_hook::reposition_own_window_by_title(title, phys_x, phys_y);
+            if let Some(r) = rect {
+                self.set_weather_popup_state(true, Some(r));
+            }
+            rect
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (title, phys_x, phys_y);
+            None
+        }
+    }
+
+    pub fn work_area_and_dpi_for(&self, rect: RectPx) -> (RectPx, f64) {
+        #[cfg(windows)]
+        {
+            win32_hook::monitor_work_area_and_dpi(rect)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = rect;
+            (
+                RectPx {
+                    left: 0,
+                    top: 0,
+                    right: 1920,
+                    bottom: 1040,
+                },
+                1.0,
+            )
         }
     }
 
@@ -348,6 +407,7 @@ pub fn start_platform(
         suppress_outside_hide: AtomicBool::new(false),
         last_show_ms: AtomicU64::new(0),
         popup_rect: Mutex::new(None),
+        weather_popup_rect: Mutex::new(None),
         clock_rects: Mutex::new(Vec::new()),
         tray_icon_rect: Mutex::new(None),
         tracker: Mutex::new(ClockClickTracker::default()),
@@ -403,6 +463,35 @@ pub fn compute_popup_position(
     } else {
         (clock_rect.right - popup_w, clock_rect.top - popup_h - gap)
     };
+
+    (raw_x.clamp(min_x, max_x), raw_y.clamp(min_y, max_y))
+}
+
+/// Computes the 7-day weather popup position anchored to the right of the calendar
+/// weather header, flipping cleanly to the left if there is insufficient room on the right.
+pub fn compute_weather_popup_position(
+    calendar_rect: RectPx,
+    work_area: RectPx,
+    popup_w: i32,
+    popup_h: i32,
+    gap: i32,
+) -> (i32, i32) {
+    let min_x = work_area.left;
+    let max_x = (work_area.right - popup_w).max(work_area.left);
+    let min_y = work_area.top;
+    let max_y = (work_area.bottom - popup_h).max(work_area.top);
+
+    let right_x = calendar_rect.right + gap;
+    let left_x = calendar_rect.left - popup_w - gap;
+
+    let raw_x = if right_x + popup_w <= work_area.right {
+        right_x
+    } else if left_x >= work_area.left {
+        left_x
+    } else {
+        right_x
+    };
+    let raw_y = calendar_rect.top;
 
     (raw_x.clamp(min_x, max_x), raw_y.clamp(min_y, max_y))
 }
@@ -517,6 +606,7 @@ mod tests {
                 false,
                 Some(clock),
                 Some(popup),
+                None,
                 Some(tray)
             ),
             HookDecision::SwallowOnly
@@ -535,6 +625,7 @@ mod tests {
                 false,
                 Some(clock),
                 Some(popup),
+                None,
                 Some(tray)
             ),
             HookDecision::PassThrough
@@ -549,6 +640,7 @@ mod tests {
                 false,
                 Some(clock),
                 Some(popup),
+                None,
                 Some(tray)
             ),
             HookDecision::PassAndEmit(HookEmit::HideOutside)
@@ -562,6 +654,7 @@ mod tests {
                 true,
                 false,
                 Some(clock),
+                None,
                 None,
                 Some(tray)
             ),
@@ -600,6 +693,7 @@ mod tests {
                 false,
                 Some(clock),
                 Some(popup),
+                None,
                 Some(tray)
             ),
             HookDecision::PassThrough
@@ -616,9 +710,37 @@ mod tests {
             bottom: 1020,
         };
         assert_eq!(
-            tracker.on_left_down(100, 100, true, false, true, None, Some(popup), None),
+            tracker.on_left_down(100, 100, true, false, true, None, Some(popup), None, None),
             HookDecision::PassThrough
         );
+    }
+
+    #[test]
+    fn click_inside_weather_popup_does_not_dismiss_calendar() {
+        let mut tracker = ClockClickTracker::default();
+        let cal = RectPx { left: 1500, top: 500, right: 1900, bottom: 1020 };
+        let weather = RectPx { left: 1160, top: 500, right: 1492, bottom: 940 };
+        assert_eq!(
+            tracker.on_left_down(1250, 620, true, false, false, None, Some(cal), Some(weather), None),
+            HookDecision::PassThrough
+        );
+    }
+
+    #[test]
+    fn weather_popup_prefers_right_and_flips_left_near_right_edge() {
+        let work = RectPx { left: 0, top: 0, right: 1920, bottom: 1040 };
+        // Room on the right -> opens to the right of calendar weather area
+        let cal_left = RectPx { left: 100, top: 500, right: 492, bottom: 984 };
+        let (rx, ry) = compute_weather_popup_position(cal_left, work, 332, 440, 8);
+        assert_eq!(rx, 492 + 8);
+        assert_eq!(ry, 500);
+
+        // Calendar flush at right edge -> flips cleanly to the left without clipping
+        let cal_right = RectPx { left: 1520, top: 500, right: 1912, bottom: 984 };
+        let (lx, ly) = compute_weather_popup_position(cal_right, work, 332, 440, 8);
+        assert_eq!(lx, 1520 - 332 - 8);
+        assert_eq!(ly, 500);
+        assert!(lx >= work.left && lx + 332 <= work.right);
     }
 
     #[test]

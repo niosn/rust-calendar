@@ -7,6 +7,9 @@ pub const WINDOW_MARGIN: f32 = 8.0;
 pub const SETTINGS_WIDTH: f32 = 640.0;
 pub const SETTINGS_HEIGHT: f32 = 480.0;
 
+pub const WEATHER_POPUP_WIDTH: f32 = 324.0;
+pub const WEATHER_POPUP_HEIGHT: f32 = 378.0;
+
 pub const BG_CARD: Color = Color::hex(0xFFFFFF);
 pub const BORDER_CARD: Color = Color::hex(0xE8ECF2);
 pub const DIVIDER: Color = Color::hex(0xEFF2F6);
