@@ -72,6 +72,9 @@ impl HolidayStore {
     }
 
     pub fn merge_year(&mut self, year: i32, entries: Vec<HolidayEntry>) {
+        if entries.is_empty() {
+            return;
+        }
         self.years.insert(year, entries);
         self.rebuild_index();
     }
@@ -174,5 +177,15 @@ mod tests {
         assert!(HolidayStore::needs_auto_sync(None, 100_000));
         assert!(!HolidayStore::needs_auto_sync(Some(100_000), 100_000 + 3600));
         assert!(HolidayStore::needs_auto_sync(Some(100_000), 100_000 + 86_401));
+    }
+
+    #[test]
+    fn merge_empty_entries_does_not_wipe_embedded_year() {
+        let mut store = HolidayStore::from_embedded();
+        store.merge_year(2027, vec![]);
+        assert_eq!(
+            store.badge_for(NaiveDate::from_ymd_opt(2027, 1, 1).unwrap()),
+            Some(DayBadge::Rest)
+        );
     }
 }

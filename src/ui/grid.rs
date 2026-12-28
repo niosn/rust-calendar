@@ -11,8 +11,8 @@ pub fn render_calendar_grid(ui: &mut Ui<'_>, grid: &MonthGrid) -> Option<NaiveDa
 
     let total_cells = grid.leading_blanks + grid.days.len();
     let rows = total_cells.div_ceil(7);
-    let cell_h: f32 = if rows <= 5 { 56.0 } else { 49.0 };
-    let circle_d: f32 = if rows <= 5 { 48.0 } else { 44.0 };
+    let cell_h: f32 = if rows <= 5 { 52.0 } else { 45.0 };
+    let circle_d: f32 = if rows <= 5 { 46.0 } else { 42.0 };
 
     ui.container(Style::column().w_fill().px(14).pb(12))
         .children(|ui| {

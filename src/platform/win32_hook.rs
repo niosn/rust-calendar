@@ -1,8 +1,10 @@
 use super::{
-    HookDecision, HookEmit, PlatformEvent, PlatformSharedState, RectPx, now_millis, win32_tray,
+    HookDecision, HookEmit, PlatformEvent, PlatformSharedState, RectPx, fallback_win11_clock_rect,
+    now_millis, win32_tray,
 };
 use std::ptr::null_mut;
 use std::sync::atomic::Ordering;
+use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, OnceLock};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
@@ -17,10 +19,10 @@ use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_SHIFT};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DispatchMessageW, EVENT_SYSTEM_FOREGROUND, FindWindowExW, FindWindowW,
-    GetMessageW, GetWindowRect, GetWindowThreadProcessId, HC_ACTION, HHOOK, MSG,
-    MSLLHOOKSTRUCT, SPI_GETWORKAREA, SetWindowsHookExW, SystemParametersInfoW, TranslateMessage,
-    UnhookWindowsHookEx, WH_MOUSE_LL, WINEVENT_OUTOFCONTEXT, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MBUTTONDOWN, WM_RBUTTONDOWN,
+    GetMessageW, GetWindowRect, GetWindowThreadProcessId, HC_ACTION, HHOOK, HWND_TOPMOST, MSG,
+    MSLLHOOKSTRUCT, SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOSIZE, SetWindowPos, SetWindowsHookExW,
+    SystemParametersInfoW, TranslateMessage, UnhookWindowsHookEx, WH_MOUSE_LL,
+    WINEVENT_OUTOFCONTEXT, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_RBUTTONDOWN,
 };
 
 static HOOK_STATE: OnceLock<Mutex<Option<Arc<PlatformSharedState>>>> = OnceLock::new();
@@ -65,6 +67,17 @@ pub fn find_primary_clock_rect() -> Option<RectPx> {
         if tray.is_null() {
             return None;
         }
+        // Check Win11 ClockButton directly under Shell_TrayWnd if present
+        let direct_clock = FindWindowExW(
+            tray,
+            null_mut(),
+            wide("ClockButton").as_ptr(),
+            null_mut(),
+        );
+        if let Some(r) = rect_of_hwnd(direct_clock) {
+            return Some(r);
+        }
+
         let notify = FindWindowExW(
             tray,
             null_mut(),
@@ -81,29 +94,30 @@ pub fn find_primary_clock_rect() -> Option<RectPx> {
             if let Some(r) = rect_of_hwnd(clock) {
                 return Some(r);
             }
-            // Fallback for Windows 11 when TrayClockWClass is absent
+            let win11_clock = FindWindowExW(
+                notify,
+                null_mut(),
+                wide("ClockButton").as_ptr(),
+                null_mut(),
+            );
+            if let Some(r) = rect_of_hwnd(win11_clock) {
+                return Some(r);
+            }
             if let Some(nr) = rect_of_hwnd(notify) {
-                let width = (nr.width()).min(110);
-                return Some(RectPx {
-                    left: nr.right - width,
-                    top: nr.top,
-                    right: nr.right,
-                    bottom: nr.bottom,
-                });
+                let (_, dpi) = monitor_work_area_and_dpi(nr);
+                return Some(fallback_win11_clock_rect(nr, dpi));
             }
         }
         None
     }
 }
 
-pub fn find_clock_rect_at(x: i32, y: i32) -> Option<RectPx> {
-    if let Some(primary) = find_primary_clock_rect()
-        && primary.contains(x, y)
-    {
-        return Some(primary);
+pub fn collect_all_clock_rects() -> Vec<RectPx> {
+    let mut rects = Vec::new();
+    if let Some(primary) = find_primary_clock_rect() {
+        rects.push(primary);
     }
 
-    // Check secondary monitor taskbars (Shell_SecondaryTrayWnd)
     unsafe {
         let sec_class = wide("Shell_SecondaryTrayWnd");
         let clock_classes = [wide("ClockButton"), wide("TrayClockWClass")];
@@ -116,15 +130,53 @@ pub fn find_clock_rect_at(x: i32, y: i32) -> Option<RectPx> {
             prev = sec;
             for cls in &clock_classes {
                 let child = FindWindowExW(sec, null_mut(), cls.as_ptr(), null_mut());
-                if let Some(r) = rect_of_hwnd(child)
-                    && r.contains(x, y)
-                {
-                    return Some(r);
+                if let Some(r) = rect_of_hwnd(child) {
+                    rects.push(r);
+                    break;
                 }
             }
         }
     }
-    None
+    rects
+}
+
+pub(crate) fn refresh_cached_rects(shared: &PlatformSharedState, tray_rect: Option<RectPx>) {
+    let rects = collect_all_clock_rects();
+    if let Ok(mut guard) = shared.clock_rects.lock() {
+        *guard = rects;
+    }
+    if let Ok(mut guard) = shared.tray_icon_rect.lock() {
+        *guard = tray_rect;
+    }
+}
+
+pub fn reposition_own_window_by_title(title: &str, phys_x: i32, phys_y: i32) -> Option<RectPx> {
+    unsafe {
+        let our_pid = GetCurrentProcessId();
+        let wtitle = wide(title);
+        let mut prev: HWND = null_mut();
+        loop {
+            let hwnd = FindWindowExW(null_mut(), prev, null_mut(), wtitle.as_ptr());
+            if hwnd.is_null() {
+                return None;
+            }
+            prev = hwnd;
+            let mut pid: u32 = 0;
+            GetWindowThreadProcessId(hwnd, &mut pid);
+            if pid == our_pid {
+                SetWindowPos(
+                    hwnd,
+                    HWND_TOPMOST,
+                    phys_x,
+                    phys_y,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_NOACTIVATE,
+                );
+                return rect_of_hwnd(hwnd);
+            }
+        }
+    }
 }
 
 pub fn monitor_work_area_and_dpi(anchor: RectPx) -> (RectPx, f64) {
@@ -174,12 +226,7 @@ pub fn monitor_work_area_and_dpi(anchor: RectPx) -> (RectPx, f64) {
 }
 
 pub fn query_primary_clock_anchor() -> Option<(RectPx, RectPx, f64)> {
-    let clock = find_primary_clock_rect().unwrap_or(RectPx {
-        left: 1840,
-        top: 1040,
-        right: 1920,
-        bottom: 1080,
-    });
+    let clock = find_primary_clock_rect()?;
     let (work, dpi) = monitor_work_area_and_dpi(clock);
     Some((clock, work, dpi))
 }
@@ -203,12 +250,19 @@ unsafe extern "system" fn low_level_mouse_proc(
             let visible = shared.popup_visible.load(Ordering::Relaxed);
 
             if takeover || visible {
+                // Zero-allocation cache lookup (never calls FindWindowW on the hook hot path)
                 let clock_rect = if takeover {
-                    find_clock_rect_at(x, y)
+                    shared
+                        .clock_rects
+                        .lock()
+                        .ok()
+                        .and_then(|rects| rects.iter().copied().find(|r| r.contains(x, y)))
                 } else {
                     None
                 };
                 let popup_rect = shared.popup_rect.lock().ok().and_then(|g| *g);
+                let tray_icon_rect = shared.tray_icon_rect.lock().ok().and_then(|g| *g);
+                let suppress_outside = shared.suppress_outside_hide.load(Ordering::Relaxed);
                 let shift_held = unsafe { (GetAsyncKeyState(VK_SHIFT as i32) as u16 & 0x8000) != 0 };
 
                 let decision = if let Ok(mut tracker) = shared.tracker.lock() {
@@ -218,13 +272,23 @@ unsafe extern "system" fn low_level_mouse_proc(
                             y,
                             visible,
                             shift_held,
+                            suppress_outside,
                             clock_rect,
                             popup_rect,
+                            tray_icon_rect,
                         ),
                         WM_LBUTTONUP => {
                             tracker.on_left_up(x, y, visible, shift_held, clock_rect, popup_rect)
                         }
-                        _ => tracker.on_other_button_down(x, y, visible, clock_rect, popup_rect),
+                        _ => tracker.on_other_button_down(
+                            x,
+                            y,
+                            visible,
+                            suppress_outside,
+                            clock_rect,
+                            popup_rect,
+                            tray_icon_rect,
+                        ),
                     }
                 } else {
                     HookDecision::PassThrough
@@ -269,10 +333,11 @@ unsafe extern "system" fn win_event_proc(
     let Some(shared) = current_shared() else {
         return;
     };
-    if !shared.popup_visible.load(Ordering::Relaxed) {
+    if !shared.popup_visible.load(Ordering::Relaxed)
+        || shared.suppress_outside_hide.load(Ordering::Relaxed)
+    {
         return;
     }
-    // Ignore transient focus changes immediately after showing popup
     let elapsed = now_millis().saturating_sub(shared.last_show_ms.load(Ordering::Relaxed));
     if elapsed < 220 {
         return;
@@ -287,12 +352,16 @@ unsafe extern "system" fn win_event_proc(
     }
 }
 
-pub(crate) fn run_platform_loop(shared: Arc<PlatformSharedState>) {
+pub(crate) fn run_platform_loop(shared: Arc<PlatformSharedState>, ready_tx: Sender<()>) {
     unsafe {
         shared.thread_id.store(GetCurrentThreadId(), Ordering::SeqCst);
         if let Ok(mut guard) = hook_state_slot().lock() {
             *guard = Some(Arc::clone(&shared));
         }
+
+        let tray = win32_tray::TrayIconGuard::create(Arc::clone(&shared));
+        let tray_rect = tray.as_ref().and_then(|t| t.icon_rect());
+        refresh_cached_rects(&shared, tray_rect);
 
         let hmod = GetModuleHandleW(null_mut());
         let mouse_hook: HHOOK = SetWindowsHookExW(WH_MOUSE_LL, Some(low_level_mouse_proc), hmod, 0);
@@ -306,7 +375,7 @@ pub(crate) fn run_platform_loop(shared: Arc<PlatformSharedState>) {
             WINEVENT_OUTOFCONTEXT,
         );
 
-        let tray = win32_tray::TrayIconGuard::create(Arc::clone(&shared));
+        let _ = ready_tx.send(());
 
         let mut msg: MSG = std::mem::zeroed();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {

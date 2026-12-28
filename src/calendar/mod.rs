@@ -95,9 +95,15 @@ pub fn build_month_grid(
     }
 }
 
+pub const MIN_SUPPORTED_YEAR: i32 = 1901;
+pub const MAX_SUPPORTED_YEAR: i32 = 2099;
+
 pub fn shift_month(year: i32, month: u32, selected_day: u32, delta_months: i32) -> (i32, u32, u32) {
-    let total = year * 12 + (month as i32 - 1) + delta_months;
-    let new_year = total.div_euclid(12);
+    let min_total = i64::from(MIN_SUPPORTED_YEAR) * 12;
+    let max_total = i64::from(MAX_SUPPORTED_YEAR) * 12 + 11;
+    let total = (i64::from(year) * 12 + i64::from(month as i32 - 1) + i64::from(delta_months))
+        .clamp(min_total, max_total);
+    let new_year = total.div_euclid(12) as i32;
     let new_month = (total.rem_euclid(12) + 1) as u32;
     let max_day = days_in_month(new_year, new_month);
     let clamped_day = selected_day.clamp(1, max_day);
@@ -179,5 +185,11 @@ mod tests {
         assert_eq!(shift_month(2028, 1, 31, 1), (2028, 2, 29));
         assert_eq!(shift_month(2026, 12, 28, 1), (2027, 1, 28));
         assert_eq!(shift_month(2027, 1, 15, -1), (2026, 12, 15));
+    }
+
+    #[test]
+    fn shift_month_clamps_to_supported_year_bounds() {
+        assert_eq!(shift_month(1901, 1, 15, -1), (1901, 1, 15));
+        assert_eq!(shift_month(2099, 12, 15, 1), (2099, 12, 15));
     }
 }

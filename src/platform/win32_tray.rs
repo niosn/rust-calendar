@@ -1,27 +1,29 @@
-use super::win32_hook::wide;
-use super::{PlatformEvent, PlatformSharedState};
+use super::win32_hook::{refresh_cached_rects, wide};
+use super::{PlatformEvent, PlatformSharedState, RectPx};
 use std::ptr::null_mut;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, OnceLock};
-use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateBitmap, CreateDIBSection, DIB_RGB_COLORS,
     DeleteObject, GetDC, ReleaseDC,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Shell::{
-    NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW,
+    NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, NOTIFYICONIDENTIFIER,
+    Shell_NotifyIconGetRect, Shell_NotifyIconW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
-    DestroyIcon, DestroyMenu, DestroyWindow, GetCursorPos, HICON, ICONINFO, MF_CHECKED,
-    MF_SEPARATOR, MF_STRING, MF_UNCHECKED, RegisterClassW, SetForegroundWindow, TPM_BOTTOMALIGN,
-    TPM_LEFTALIGN, TPM_RIGHTBUTTON, TrackPopupMenu, WM_APP, WM_COMMAND, WM_LBUTTONUP,
-    WM_RBUTTONUP, WNDCLASSW,
+    DestroyIcon, DestroyMenu, DestroyWindow, GetCursorPos, HICON, ICONINFO, KillTimer, MF_CHECKED,
+    MF_SEPARATOR, MF_STRING, MF_UNCHECKED, PostMessageW, RegisterClassW, SetForegroundWindow,
+    SetTimer, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RIGHTBUTTON, TrackPopupMenu, WM_APP, WM_COMMAND,
+    WM_DISPLAYCHANGE, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW,
 };
 
 const WM_TRAY_CALLBACK: u32 = WM_APP + 1;
 const TRAY_UID: u32 = 0x5243;
+const TIMER_REFRESH_RECTS: usize = 1;
 
 const CMD_OPEN: usize = 1001;
 const CMD_SYNC_HOLIDAYS: usize = 1002;
@@ -40,6 +42,32 @@ fn current_tray_shared() -> Option<Arc<PlatformSharedState>> {
     tray_state_slot().lock().ok()?.clone()
 }
 
+fn query_tray_icon_rect(hwnd: HWND) -> Option<RectPx> {
+    if hwnd.is_null() {
+        return None;
+    }
+    unsafe {
+        let mut id: NOTIFYICONIDENTIFIER = std::mem::zeroed();
+        id.cbSize = std::mem::size_of::<NOTIFYICONIDENTIFIER>() as u32;
+        id.hWnd = hwnd;
+        id.uID = TRAY_UID;
+        let mut rect: RECT = std::mem::zeroed();
+        if Shell_NotifyIconGetRect(&id, &mut rect) == 0
+            && rect.right > rect.left
+            && rect.bottom > rect.top
+        {
+            Some(RectPx {
+                left: rect.left,
+                top: rect.top,
+                right: rect.right,
+                bottom: rect.bottom,
+            })
+        } else {
+            None
+        }
+    }
+}
+
 /// Builds a crisp 32x32 procedural blue-and-white calendar tray icon (BGRA premultiplied).
 unsafe fn create_calendar_hicon() -> HICON {
     const W: i32 = 32;
@@ -49,7 +77,7 @@ unsafe fn create_calendar_hicon() -> HICON {
         bmiHeader: BITMAPINFOHEADER {
             biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
             biWidth: W,
-            biHeight: -H, // top-down DIB
+            biHeight: -H,
             biPlanes: 1,
             biBitCount: 32,
             biCompression: BI_RGB,
@@ -64,7 +92,8 @@ unsafe fn create_calendar_hicon() -> HICON {
 
     let mut bits_ptr: *mut core::ffi::c_void = null_mut();
     let hdc = unsafe { GetDC(null_mut()) };
-    let hbm_color = unsafe { CreateDIBSection(hdc, &bmi, DIB_RGB_COLORS, &mut bits_ptr, null_mut(), 0) };
+    let hbm_color =
+        unsafe { CreateDIBSection(hdc, &bmi, DIB_RGB_COLORS, &mut bits_ptr, null_mut(), 0) };
     unsafe { ReleaseDC(null_mut(), hdc) };
 
     if hbm_color.is_null() || bits_ptr.is_null() {
@@ -75,27 +104,26 @@ unsafe fn create_calendar_hicon() -> HICON {
     for y in 0..H {
         for x in 0..W {
             let idx = (y * W + x) as usize;
-            let in_card = x >= 2 && x <= 29 && y >= 4 && y <= 29;
+            let in_card = (2..=29).contains(&x) && (4..=29).contains(&y);
             let corner_cut = (x == 2 || x == 29) && (y == 4 || y == 29);
-            let ring_pin = (y >= 2 && y <= 6) && ((x >= 8 && x <= 10) || (x >= 21 && x <= 23));
+            let ring_pin =
+                (2..=6).contains(&y) && ((8..=10).contains(&x) || (21..=23).contains(&x));
 
             let bgra: u32 = if ring_pin {
-                // Dark blue binder pins
                 0xFF_1D_5E_D8
             } else if in_card && !corner_cut {
                 if y <= 11 {
-                    // Vibrant blue header (#3385FF -> BGRA: B=FF, G=85, R=33, A=FF)
                     0xFF_33_85_FF
                 } else if x == 2 || x == 29 || y == 29 {
-                    // Soft border
                     0xFF_C8_D6_EA
                 } else {
-                    // White body with clean 3x2 blue calendar dots
-                    let dot_row = (y >= 15 && y <= 18) || (y >= 22 && y <= 25);
-                    let dot_col = (x >= 7 && x <= 10) || (x >= 14 && x <= 17) || (x >= 21 && x <= 24);
+                    let dot_row = (15..=18).contains(&y) || (22..=25).contains(&y);
+                    let dot_col = (7..=10).contains(&x)
+                        || (14..=17).contains(&x)
+                        || (21..=24).contains(&x);
                     if dot_row && dot_col {
-                        if x >= 14 && x <= 17 && y >= 22 && y <= 25 {
-                            0xFF_33_85_FF // highlighted blue square
+                        if (14..=17).contains(&x) && (22..=25).contains(&y) {
+                            0xFF_33_85_FF
                         } else {
                             0xFF_4B_55_63
                         }
@@ -185,6 +213,8 @@ unsafe fn show_context_menu(hwnd: HWND, shared: &PlatformSharedState) {
             hwnd,
             null_mut(),
         );
+        // Required per Win32 KB135788 so clicking outside dismisses the tray menu cleanly
+        PostMessageW(hwnd, WM_NULL, 0, 0);
         DestroyMenu(menu);
     }
 }
@@ -219,6 +249,12 @@ unsafe extern "system" fn tray_wnd_proc(
                     CMD_QUIT => shared.emit(PlatformEvent::Quit),
                     _ => {}
                 }
+            }
+            0
+        }
+        WM_TIMER | WM_DISPLAYCHANGE | WM_SETTINGCHANGE => {
+            if let Some(shared) = current_tray_shared() {
+                refresh_cached_rects(&shared, query_tray_icon_rect(hwnd));
             }
             0
         }
@@ -286,14 +322,21 @@ impl TrayIconGuard {
             nid.szTip[..len].copy_from_slice(&tip[..len]);
 
             Shell_NotifyIconW(NIM_ADD, &nid);
+            // Refresh cached clock & tray icon rects periodically off the mouse hook hot path
+            SetTimer(hwnd, TIMER_REFRESH_RECTS, 2000, None);
             Some(Self { hwnd, hicon })
         }
+    }
+
+    pub(crate) fn icon_rect(&self) -> Option<RectPx> {
+        query_tray_icon_rect(self.hwnd)
     }
 }
 
 impl Drop for TrayIconGuard {
     fn drop(&mut self) {
         unsafe {
+            KillTimer(self.hwnd, TIMER_REFRESH_RECTS);
             let mut nid: NOTIFYICONDATAW = std::mem::zeroed();
             nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
             nid.hWnd = self.hwnd;

@@ -1,7 +1,7 @@
 use cpui::{Color, Theme};
 
 pub const CARD_WIDTH: f32 = 376.0;
-pub const CARD_HEIGHT: f32 = 492.0;
+pub const CARD_HEIGHT: f32 = 468.0;
 pub const WINDOW_MARGIN: f32 = 8.0;
 
 pub const BG_CARD: Color = Color::hex(0xFFFFFF);
