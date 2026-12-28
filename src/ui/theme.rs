@@ -1,0 +1,43 @@
+use cpui::{Color, Theme};
+
+pub const CARD_WIDTH: f32 = 376.0;
+pub const CARD_HEIGHT: f32 = 492.0;
+pub const WINDOW_MARGIN: f32 = 8.0;
+
+pub const BG_CARD: Color = Color::hex(0xFFFFFF);
+pub const BORDER_CARD: Color = Color::hex(0xE8ECF2);
+pub const DIVIDER: Color = Color::hex(0xEFF2F6);
+
+pub const TEXT_PRIMARY: Color = Color::hex(0x1E2633);
+pub const TEXT_SECONDARY: Color = Color::hex(0x4E5969);
+pub const TEXT_MUTED: Color = Color::hex(0x7B8594);
+
+pub const WEEKEND_RED: Color = Color::hex(0xE5484D);
+pub const ACCENT_BLUE: Color = Color::hex(0x3385FF);
+pub const ACCENT_BLUE_HOVER: Color = Color::hex(0x2574EE);
+pub const FESTIVAL_BLUE: Color = Color::hex(0x1D7DFA);
+pub const SHUJIU_TEAL: Color = Color::hex(0x0D7A7A);
+
+pub const BADGE_REST_BG: Color = Color::hex(0xE6F1FF);
+pub const BADGE_REST_FG: Color = Color::hex(0x2B7FFF);
+pub const BADGE_WORK_BG: Color = Color::hex(0xFFECEB);
+pub const BADGE_WORK_FG: Color = Color::hex(0xE5484D);
+
+pub const CELL_HOVER_BG: Color = Color::hex(0xF3F6FA);
+pub const TODAY_RING: Color = Color::hex(0x88B8FF);
+pub const SURFACE_SOFT: Color = Color::hex(0xF5F7FA);
+
+pub fn build_theme() -> Theme {
+    Theme {
+        background: Color::hex(0x000000).alpha(0.0),
+        surface: BG_CARD,
+        foreground: TEXT_PRIMARY,
+        muted: SURFACE_SOFT,
+        muted_foreground: TEXT_MUTED,
+        border: BORDER_CARD,
+        accent: ACCENT_BLUE,
+        accent_hover: ACCENT_BLUE_HOVER,
+        radius: 10.0,
+        ..Theme::light().with_accent(ACCENT_BLUE)
+    }
+}
