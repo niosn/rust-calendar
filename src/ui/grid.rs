@@ -110,8 +110,8 @@ pub fn render_calendar_grid(ui: &mut Ui<'_>, grid: &MonthGrid) -> Option<NaiveDa
                                         };
                                         let mut badge_style = Style::row()
                                             .absolute()
-                                            .top(2)
-                                            .right(1)
+                                            .top(1)
+                                            .right(0)
                                             .size(16, 16)
                                             .rounded(8)
                                             .bg(bg)

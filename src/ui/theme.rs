@@ -37,6 +37,8 @@ pub fn build_theme() -> Theme {
         border: BORDER_CARD,
         accent: ACCENT_BLUE,
         accent_hover: ACCENT_BLUE_HOVER,
+        accent_foreground: BG_CARD,
+        switch_thumb_off: BG_CARD,
         radius: 10.0,
         ..Theme::light().with_accent(ACCENT_BLUE)
     }
