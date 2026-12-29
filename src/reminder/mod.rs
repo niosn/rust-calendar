@@ -204,6 +204,11 @@ impl ReminderStore {
         list
     }
 
+    pub fn has_any_for_date(&self, date: NaiveDate) -> bool {
+        let key = date_key(date);
+        self.items.iter().any(|i| i.date == key)
+    }
+
     pub fn has_active_for_date(&self, date: NaiveDate) -> bool {
         let key = date_key(date);
         self.items.iter().any(|i| i.date == key && !i.dismissed)

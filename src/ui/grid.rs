@@ -1,9 +1,10 @@
 use crate::calendar::{MonthGrid, SubtitleKind};
 use crate::diary::DiaryStore;
 use crate::holiday::DayBadge;
+use crate::reminder::ReminderStore;
 use crate::ui::theme;
 use chrono::NaiveDate;
-use cpui::{Align, Style, Ui};
+use cpui::{Align, IconName, Style, Ui};
 
 const WEEKDAYS: [&str; 7] = ["一", "二", "三", "四", "五", "六", "日"];
 
@@ -22,6 +23,7 @@ pub fn render_calendar_grid(
     ui: &mut Ui<'_>,
     grid: &MonthGrid,
     diaries: &DiaryStore,
+    reminders: &ReminderStore,
     scale: f32,
 ) -> Option<NaiveDate> {
     let mut clicked_date = None;
@@ -159,6 +161,37 @@ pub fn render_calendar_grid(
                                         });
                                     }
 
+                                    if reminders.has_any_for_date(cell.date) {
+                                        let has_active = reminders.has_active_for_date(cell.date);
+                                        let base = if has_active {
+                                            theme::ACCENT_BLUE
+                                        } else {
+                                            theme::TEXT_MUTED
+                                        };
+                                        let bell_color = if cell.is_current_month {
+                                            base
+                                        } else {
+                                            base.alpha(0.45)
+                                        };
+                                        let bell_box_d = 15.0 * scale;
+                                        let mut bell_box = Style::row()
+                                            .absolute()
+                                            .top(1.0 * scale)
+                                            .left(0.5 * scale)
+                                            .size(bell_box_d, bell_box_d)
+                                            .rounded(bell_box_d * 0.5)
+                                            .items_center()
+                                            .justify_center();
+                                        if is_highlight || cell.is_today {
+                                            bell_box = bell_box.bg(theme::BG_CARD);
+                                        }
+                                        ui.container(bell_box).children(|ui| {
+                                            ui.icon(IconName::Bell)
+                                                .size(10.5 * scale)
+                                                .text_color(bell_color);
+                                        });
+                                    }
+
                                     if let Some(badge) = cell.badge {
                                         let (label, bg, fg) = match badge {
                                             DayBadge::Rest => {
@@ -219,12 +252,13 @@ mod tests {
     struct GridHarness {
         grid: MonthGrid,
         diaries: DiaryStore,
+        reminders: ReminderStore,
         scale: f32,
     }
 
     impl App for GridHarness {
         fn ui(&mut self, ui: &mut Ui<'_>) {
-            render_calendar_grid(ui, &self.grid, &self.diaries, self.scale);
+            render_calendar_grid(ui, &self.grid, &self.diaries, &self.reminders, self.scale);
         }
     }
 
@@ -253,6 +287,7 @@ mod tests {
             let mut app = GridHarness {
                 grid,
                 diaries: DiaryStore::default(),
+                reminders: ReminderStore::default(),
                 scale: 1.0,
             };
             ctx.frame(&mut target, &mut app);
@@ -271,6 +306,7 @@ mod tests {
         let mut app_empty = GridHarness {
             grid: grid.clone(),
             diaries: DiaryStore::default(),
+            reminders: ReminderStore::default(),
             scale: 1.0,
         };
         ctx_empty.frame(&mut target_empty, &mut app_empty);
@@ -282,8 +318,9 @@ mod tests {
         let mut target_dots = Offscreen::new(theme::CARD_WIDTH, 340.0, 1.0).unwrap();
         let mut ctx_dots = Context::new(theme::build_theme());
         let mut app_dots = GridHarness {
-            grid,
+            grid: grid.clone(),
             diaries,
+            reminders: ReminderStore::default(),
             scale: 1.0,
         };
         ctx_dots.frame(&mut target_dots, &mut app_dots);
@@ -310,6 +347,45 @@ mod tests {
         assert!(
             center_band_diffs >= 4,
             "expected centered diary dot inside selected blue circle, got {center_band_diffs} changed pixels"
+        );
+    }
+
+    #[test]
+    fn grid_renders_top_left_bell_icon_when_reminder_exists() {
+        use chrono::TimeZone;
+        let store = HolidayStore::from_embedded();
+        let today = NaiveDate::from_ymd_opt(2026, 12, 28).unwrap();
+        let grid = build_month_grid(2026, 12, today, today, &store);
+
+        let mut target_empty = Offscreen::new(theme::CARD_WIDTH, 340.0, 1.0).unwrap();
+        let mut ctx_empty = Context::new(theme::build_theme());
+        let mut app_empty = GridHarness {
+            grid: grid.clone(),
+            diaries: DiaryStore::default(),
+            reminders: ReminderStore::default(),
+            scale: 1.0,
+        };
+        ctx_empty.frame(&mut target_empty, &mut app_empty);
+
+        let mut reminders = ReminderStore::default();
+        let now = chrono::Local.with_ymd_and_hms(2026, 12, 28, 9, 0, 0).unwrap();
+        reminders
+            .add(NaiveDate::from_ymd_opt(2026, 12, 29).unwrap(), 10, 0, "开会", now)
+            .unwrap();
+
+        let mut target_bell = Offscreen::new(theme::CARD_WIDTH, 340.0, 1.0).unwrap();
+        let mut ctx_bell = Context::new(theme::build_theme());
+        let mut app_bell = GridHarness {
+            grid,
+            diaries: DiaryStore::default(),
+            reminders,
+            scale: 1.0,
+        };
+        ctx_bell.frame(&mut target_bell, &mut app_bell);
+
+        assert_ne!(
+            target_empty.snapshot().pixels,
+            target_bell.snapshot().pixels
         );
     }
 }

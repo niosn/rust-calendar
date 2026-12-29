@@ -1,7 +1,7 @@
 use super::{
-    CURRENT_VERSION, LATEST_RELEASE_API_URL, RELEASE_EXE_NAME, ReleaseInfo,
-    is_trusted_download_url, parse_github_release_json, parse_sha256_for_asset,
-    verify_downloaded_exe,
+    CURRENT_VERSION, LATEST_RELEASE_API_URL, LATEST_RELEASE_WEB_URL, RELEASE_EXE_NAME, ReleaseInfo,
+    is_trusted_download_url, parse_github_release_json,
+    parse_release_from_latest_redirect_location, parse_sha256_for_asset, verify_downloaded_exe,
 };
 use std::fs::{self, File};
 use std::io::{Read, Write};
@@ -10,8 +10,28 @@ use std::time::Duration;
 
 const MAX_REDIRECTS: usize = 5;
 
+enum FetchApiError {
+    TransportOrHttp(String),
+    InvalidRelease(String),
+}
+
 fn user_agent() -> String {
     format!("rust-calendar/{CURRENT_VERSION}")
+}
+
+fn format_http_status_error(resp: &ureq::http::Response<ureq::Body>, status: u16) -> String {
+    let rate_limited = status == 429
+        || (status == 403
+            && resp
+                .headers()
+                .get("x-ratelimit-remaining")
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|v| v.trim() == "0"));
+    if rate_limited {
+        format!("GitHub API 请求频率受限（HTTP {status}）")
+    } else {
+        format!("服务器返回异常状态码：HTTP {status}")
+    }
 }
 
 fn get_with_validated_redirects(
@@ -58,7 +78,7 @@ fn get_with_validated_redirects(
             continue;
         }
         if !(200..300).contains(&status) {
-            return Err(format!("服务器返回异常状态码：HTTP {status}"));
+            return Err(format_http_status_error(&resp, status));
         }
         return Ok(resp);
     }
@@ -66,11 +86,7 @@ fn get_with_validated_redirects(
     Err("重定向次数过多".to_string())
 }
 
-pub fn fetch_latest_release() -> Result<ReleaseInfo, String> {
-    fetch_latest_release_from(LATEST_RELEASE_API_URL)
-}
-
-pub fn fetch_latest_release_from(url: &str) -> Result<ReleaseInfo, String> {
+fn fetch_latest_release_api(url: &str) -> Result<ReleaseInfo, FetchApiError> {
     let mut response = get_with_validated_redirects(
         url,
         Some("application/vnd.github+json"),
@@ -78,14 +94,79 @@ pub fn fetch_latest_release_from(url: &str) -> Result<ReleaseInfo, String> {
         20,
         false,
     )
-    .map_err(|e| format!("检查更新失败（{e}）"))?;
+    .map_err(FetchApiError::TransportOrHttp)?;
 
     let body = response
         .body_mut()
         .read_to_string()
-        .map_err(|e| format!("读取更新响应失败：{e}"))?;
+        .map_err(|e| FetchApiError::TransportOrHttp(format!("读取更新响应失败：{e}")))?;
 
-    parse_github_release_json(&body)
+    parse_github_release_json(&body).map_err(FetchApiError::InvalidRelease)
+}
+
+fn fetch_latest_release_via_web_redirect(url: &str) -> Result<ReleaseInfo, String> {
+    if !is_trusted_download_url(url) {
+        return Err("发布页地址不受信任".to_string());
+    }
+    let agent = ureq::Agent::config_builder()
+        .https_only(true)
+        .max_redirects(0)
+        .http_status_as_error(false)
+        .timeout_connect(Some(Duration::from_secs(10)))
+        .timeout_global(Some(Duration::from_secs(20)))
+        .build()
+        .new_agent();
+
+    let resp = agent
+        .get(url)
+        .header("User-Agent", &user_agent())
+        .call()
+        .map_err(|e| format!("备用更新检查失败：{e}"))?;
+
+    let status = resp.status().as_u16();
+    if matches!(status, 301 | 302 | 303 | 307 | 308) {
+        let location = resp
+            .headers()
+            .get("location")
+            .and_then(|v| v.to_str().ok())
+            .ok_or_else(|| "发布页重定向缺少 Location 地址".to_string())?;
+        return parse_release_from_latest_redirect_location(location);
+    }
+
+    Err(format!("备用更新检查返回异常状态码：HTTP {status}"))
+}
+
+fn resolve_latest_release<FApi, FWeb>(
+    fetch_api: FApi,
+    fetch_web: FWeb,
+) -> Result<ReleaseInfo, String>
+where
+    FApi: FnOnce() -> Result<ReleaseInfo, FetchApiError>,
+    FWeb: FnOnce() -> Result<ReleaseInfo, String>,
+{
+    match fetch_api() {
+        Ok(info) => Ok(info),
+        Err(FetchApiError::InvalidRelease(msg)) => Err(msg),
+        Err(FetchApiError::TransportOrHttp(api_err)) => match fetch_web() {
+            Ok(info) => Ok(info),
+            Err(_) => Err(format!("检查更新失败（{api_err}）")),
+        },
+    }
+}
+
+pub fn fetch_latest_release() -> Result<ReleaseInfo, String> {
+    resolve_latest_release(
+        || fetch_latest_release_api(LATEST_RELEASE_API_URL),
+        || fetch_latest_release_via_web_redirect(LATEST_RELEASE_WEB_URL),
+    )
+}
+
+pub fn fetch_latest_release_from(url: &str) -> Result<ReleaseInfo, String> {
+    match fetch_latest_release_api(url) {
+        Ok(info) => Ok(info),
+        Err(FetchApiError::TransportOrHttp(e)) => Err(format!("检查更新失败（{e}）")),
+        Err(FetchApiError::InvalidRelease(e)) => Err(e),
+    }
 }
 
 fn fetch_expected_sha256(sha256_url: &str) -> Result<String, String> {
@@ -219,5 +300,47 @@ mod tests {
         let err = download_release_exe(&info, &dir, |_, _| {})
             .expect_err("untrusted download URL must fail");
         assert!(err.contains("不受信任"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn api_http_error_triggers_web_fallback_while_json_rejection_does_not() {
+        let fallback_info = ReleaseInfo {
+            tag_name: "v0.4.0".into(),
+            version: "0.4.0".into(),
+            html_url: "https://github.com/niosn/rust-calendar/releases/tag/v0.4.0".into(),
+            body: String::new(),
+            exe_download_url:
+                "https://github.com/niosn/rust-calendar/releases/download/v0.4.0/rust-calendar.exe"
+                    .into(),
+            sha256_url: Some(
+                "https://github.com/niosn/rust-calendar/releases/download/v0.4.0/SHA256SUMS.txt"
+                    .into(),
+            ),
+            exe_size_bytes: None,
+        };
+
+        let mut fallback_called = false;
+        let res = resolve_latest_release(
+            || Err(FetchApiError::TransportOrHttp("GitHub API 请求频率受限（HTTP 403）".into())),
+            || {
+                fallback_called = true;
+                Ok(fallback_info.clone())
+            },
+        )
+        .expect("HTTP 403 from API must fall back to web redirect");
+        assert!(fallback_called);
+        assert_eq!(res, fallback_info);
+
+        let mut fallback_called_on_parse = false;
+        let err = resolve_latest_release(
+            || Err(FetchApiError::InvalidRelease("该版本未包含 rust-calendar.exe 安装包".into())),
+            || {
+                fallback_called_on_parse = true;
+                Ok(fallback_info.clone())
+            },
+        )
+        .expect_err("valid 200 JSON missing exe must not silently fabricate download URL");
+        assert!(!fallback_called_on_parse);
+        assert!(err.contains("rust-calendar.exe"));
     }
 }

@@ -11,6 +11,9 @@ pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const RELEASES_PAGE_URL: &str = "https://github.com/niosn/rust-calendar/releases";
 pub const LATEST_RELEASE_API_URL: &str =
     "https://api.github.com/repos/niosn/rust-calendar/releases/latest";
+pub const LATEST_RELEASE_WEB_URL: &str = "https://github.com/niosn/rust-calendar/releases/latest";
+const REPO_RELEASES_PATH: &str = "/niosn/rust-calendar/releases";
+const REPO_RELEASES_TAG_PREFIX: &str = "/niosn/rust-calendar/releases/tag/";
 pub const RELEASE_EXE_NAME: &str = "rust-calendar.exe";
 pub const SHA256_ASSET_NAME: &str = "SHA256SUMS.txt";
 pub const AUTO_CHECK_INTERVAL_SECS: i64 = 24 * 3600;
@@ -162,6 +165,75 @@ pub fn parse_github_release_json(raw: &str) -> Result<ReleaseInfo, String> {
         exe_download_url: exe_asset.browser_download_url.clone(),
         sha256_url,
         exe_size_bytes: exe_asset.size,
+    })
+}
+
+pub fn parse_release_from_latest_redirect_location(location: &str) -> Result<ReleaseInfo, String> {
+    let trimmed = location.trim();
+    if trimmed.is_empty()
+        || trimmed
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || c == '\\')
+    {
+        return Err("发布页重定向地址无效".to_string());
+    }
+
+    let full_url = if trimmed.starts_with('/') {
+        format!("https://github.com{trimmed}")
+    } else {
+        trimmed.to_string()
+    };
+
+    if !is_trusted_download_url(&full_url) {
+        return Err("发布页重定向地址不受信任".to_string());
+    }
+
+    let without_scheme = full_url
+        .strip_prefix("https://")
+        .ok_or_else(|| "发布页重定向地址不受信任".to_string())?;
+    let (host_port, path_and_query) = without_scheme
+        .split_once('/')
+        .ok_or_else(|| "发布页重定向缺少路径".to_string())?;
+    let host = host_port.split(':').next().unwrap_or("");
+    if !host.eq_ignore_ascii_case("github.com") {
+        return Err("发布页重定向域名不受信任".to_string());
+    }
+
+    let path_only = path_and_query.split(['?', '#']).next().unwrap_or("");
+    let normalized_path = format!("/{path_only}");
+    let lower_path = normalized_path.to_ascii_lowercase();
+
+    if lower_path == REPO_RELEASES_PATH || lower_path == format!("{REPO_RELEASES_PATH}/") {
+        return Err("仓库暂无已发布的正式版本".to_string());
+    }
+
+    if !lower_path.starts_with(REPO_RELEASES_TAG_PREFIX) {
+        return Err("发布页重定向地址不匹配目标仓库".to_string());
+    }
+
+    let tag = &normalized_path[REPO_RELEASES_TAG_PREFIX.len()..];
+    if tag.is_empty()
+        || !tag
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+    {
+        return Err(format!("无法识别版本号：{tag}"));
+    }
+
+    let (maj, min, pat) =
+        parse_semver(tag).ok_or_else(|| format!("无法识别版本号：{tag}"))?;
+    let version = format!("{maj}.{min}.{pat}");
+
+    Ok(ReleaseInfo {
+        tag_name: tag.to_string(),
+        version,
+        html_url: format!("{RELEASES_PAGE_URL}/tag/{tag}"),
+        body: String::new(),
+        exe_download_url: format!("{RELEASES_PAGE_URL}/download/{tag}/{RELEASE_EXE_NAME}"),
+        sha256_url: Some(format!(
+            "{RELEASES_PAGE_URL}/download/{tag}/{SHA256_ASSET_NAME}"
+        )),
+        exe_size_bytes: None,
     })
 }
 
@@ -376,5 +448,65 @@ mod tests {
         assert!(verify_downloaded_exe(&bad_magic, None).is_err());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parse_release_from_latest_redirect_location_accepts_valid_and_rejects_untrusted() {
+        let info = parse_release_from_latest_redirect_location(
+            "https://github.com/niosn/rust-calendar/releases/tag/v0.4.0",
+        )
+        .expect("valid absolute redirect must parse");
+        assert_eq!(info.tag_name, "v0.4.0");
+        assert_eq!(info.version, "0.4.0");
+        assert_eq!(
+            info.html_url,
+            "https://github.com/niosn/rust-calendar/releases/tag/v0.4.0"
+        );
+        assert_eq!(
+            info.exe_download_url,
+            "https://github.com/niosn/rust-calendar/releases/download/v0.4.0/rust-calendar.exe"
+        );
+        assert_eq!(
+            info.sha256_url.as_deref(),
+            Some("https://github.com/niosn/rust-calendar/releases/download/v0.4.0/SHA256SUMS.txt")
+        );
+
+        let rel = parse_release_from_latest_redirect_location(
+            "/niosn/rust-calendar/releases/tag/v1.2.3?ref=latest#top",
+        )
+        .expect("valid relative redirect must parse");
+        assert_eq!(rel.tag_name, "v1.2.3");
+        assert_eq!(rel.version, "1.2.3");
+
+        assert!(
+            parse_release_from_latest_redirect_location(
+                "https://github.com/niosn/rust-calendar/releases"
+            )
+            .is_err()
+        );
+        assert!(
+            parse_release_from_latest_redirect_location(
+                "https://evil.example.com/niosn/rust-calendar/releases/tag/v9.9.9"
+            )
+            .is_err()
+        );
+        assert!(
+            parse_release_from_latest_redirect_location(
+                "https://github.com/attacker/other/releases/tag/v9.9.9"
+            )
+            .is_err()
+        );
+        assert!(
+            parse_release_from_latest_redirect_location(
+                "https://github.com/niosn/rust-calendar/releases/tag/v0.4.0/extra"
+            )
+            .is_err()
+        );
+        assert!(
+            parse_release_from_latest_redirect_location(
+                "https://github.com/niosn/rust-calendar/releases/tag/not-a-semver"
+            )
+            .is_err()
+        );
     }
 }
