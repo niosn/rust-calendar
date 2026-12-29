@@ -1,4 +1,5 @@
 use crate::calendar::{MonthGrid, SubtitleKind};
+use crate::diary::DiaryStore;
 use crate::holiday::DayBadge;
 use crate::ui::theme;
 use chrono::NaiveDate;
@@ -20,6 +21,7 @@ pub(crate) fn subtitle_font_size(text: &str, scale: f32) -> f32 {
 pub fn render_calendar_grid(
     ui: &mut Ui<'_>,
     grid: &MonthGrid,
+    diaries: &DiaryStore,
     scale: f32,
 ) -> Option<NaiveDate> {
     let mut clicked_date = None;
@@ -66,7 +68,8 @@ pub fn render_calendar_grid(
                                         .rounded(circle_d * 0.5)
                                         .items_center()
                                         .justify_center()
-                                        .gap(1.0 * scale);
+                                        .pb(2.5 * scale)
+                                        .gap(0.5 * scale);
 
                                     if cell.is_selected && cell.is_current_month {
                                         circle_style = circle_style.bg(theme::ACCENT_BLUE);
@@ -116,17 +119,45 @@ pub fn render_calendar_grid(
                                     ui.container(circle_style).children(|ui| {
                                         ui.text(cell.day)
                                             .text_size(17.0 * scale)
-                                            .line_height(20.0 * scale)
+                                            .line_height(19.0 * scale)
                                             .font_semibold()
                                             .text_color(day_color)
                                             .text_align(Align::Center);
                                         ui.text(&cell.subtitle)
                                             .text_size(sub_size)
-                                            .line_height(13.0 * scale)
+                                            .line_height(12.5 * scale)
                                             .text_color(sub_color)
                                             .text_align(Align::Center)
                                             .truncate();
                                     });
+
+                                    if diaries.has_entry(cell.date) {
+                                        let dot_d = 4.0 * scale;
+                                        let dot_color = if is_highlight {
+                                            theme::BG_CARD
+                                        } else if cell.is_current_month {
+                                            theme::WEEKEND_RED
+                                        } else {
+                                            theme::WEEKEND_RED.alpha(0.45)
+                                        };
+                                        ui.container(
+                                            Style::row()
+                                                .absolute()
+                                                .left(0)
+                                                .right(0)
+                                                .bottom(4.0 * scale)
+                                                .justify_center(),
+                                        )
+                                        .children(|ui| {
+                                            ui.container(
+                                                Style::row()
+                                                    .size(dot_d, dot_d)
+                                                    .rounded(dot_d * 0.5)
+                                                    .bg(dot_color),
+                                            )
+                                            .children(|_| {});
+                                        });
+                                    }
 
                                     if let Some(badge) = cell.badge {
                                         let (label, bg, fg) = match badge {
@@ -187,12 +218,13 @@ mod tests {
 
     struct GridHarness {
         grid: MonthGrid,
+        diaries: DiaryStore,
         scale: f32,
     }
 
     impl App for GridHarness {
         fn ui(&mut self, ui: &mut Ui<'_>) {
-            render_calendar_grid(ui, &self.grid, self.scale);
+            render_calendar_grid(ui, &self.grid, &self.diaries, self.scale);
         }
     }
 
@@ -218,9 +250,66 @@ mod tests {
             let grid = build_month_grid(y, m, today, selected, &store);
             let mut target = Offscreen::new(theme::CARD_WIDTH, 340.0, 1.0).unwrap();
             let mut ctx = Context::new(theme::build_theme());
-            let mut app = GridHarness { grid, scale: 1.0 };
+            let mut app = GridHarness {
+                grid,
+                diaries: DiaryStore::default(),
+                scale: 1.0,
+            };
             ctx.frame(&mut target, &mut app);
             assert!(target.snapshot().pixels.iter().any(|&px| px != 0));
         }
+    }
+
+    #[test]
+    fn grid_renders_red_dot_when_diary_entry_exists() {
+        let store = HolidayStore::from_embedded();
+        let today = NaiveDate::from_ymd_opt(2026, 12, 28).unwrap();
+        let grid = build_month_grid(2026, 12, today, today, &store);
+
+        let mut target_empty = Offscreen::new(theme::CARD_WIDTH, 340.0, 1.0).unwrap();
+        let mut ctx_empty = Context::new(theme::build_theme());
+        let mut app_empty = GridHarness {
+            grid: grid.clone(),
+            diaries: DiaryStore::default(),
+            scale: 1.0,
+        };
+        ctx_empty.frame(&mut target_empty, &mut app_empty);
+
+        let mut diaries = DiaryStore::default();
+        diaries.set(NaiveDate::from_ymd_opt(2026, 12, 25).unwrap(), "圣诞快乐");
+        diaries.set(today, "今天记一条日记");
+
+        let mut target_dots = Offscreen::new(theme::CARD_WIDTH, 340.0, 1.0).unwrap();
+        let mut ctx_dots = Context::new(theme::build_theme());
+        let mut app_dots = GridHarness {
+            grid,
+            diaries,
+            scale: 1.0,
+        };
+        ctx_dots.frame(&mut target_dots, &mut app_dots);
+
+        assert_ne!(
+            target_empty.snapshot().pixels,
+            target_dots.snapshot().pixels
+        );
+
+        // Specifically verify the selected blue cell (Dec 28 = col 0, row 4) has white dot pixels
+        // horizontally centered inside the circle (not left-aligned outside the circle).
+        let snap_empty = target_empty.snapshot();
+        let snap_dots = target_dots.snapshot();
+        let col0_center_x = 14usize + 25usize; // px(14) + half of ~49.7px column
+        let mut center_band_diffs = 0usize;
+        for y in 0..snap_dots.height as usize {
+            for x in (col0_center_x - 4)..=(col0_center_x + 4) {
+                let idx = y * snap_dots.width as usize + x;
+                if snap_empty.pixels[idx] != snap_dots.pixels[idx] {
+                    center_band_diffs += 1;
+                }
+            }
+        }
+        assert!(
+            center_band_diffs >= 4,
+            "expected centered diary dot inside selected blue circle, got {center_band_diffs} changed pixels"
+        );
     }
 }

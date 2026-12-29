@@ -1,6 +1,6 @@
 pub mod sync;
 
-use chrono::NaiveDate;
+use chrono::{Datelike, NaiveDate};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
@@ -108,6 +108,36 @@ impl HolidayStore {
         self.years.keys().copied().collect()
     }
 
+    pub fn next_upcoming_holiday(&self, from_date: NaiveDate) -> Option<(String, i64)> {
+        let current_off_name = self
+            .by_date
+            .get(&from_date)
+            .filter(|e| e.is_off_day)
+            .map(|e| e.name.as_str());
+
+        let mut best: Option<(NaiveDate, &str)> = None;
+        for (&date, entry) in &self.by_date {
+            if !entry.is_off_day || date <= from_date {
+                continue;
+            }
+            if let Some(cur_name) = current_off_name
+                && entry.name == cur_name
+                && (date - from_date).num_days() <= 14
+            {
+                continue;
+            }
+            if best.is_none_or(|(best_d, _)| date < best_d) {
+                best = Some((date, entry.name.as_str()));
+            }
+        }
+        best.map(|(date, name)| {
+            (
+                format!("{}年{name}", date.year()),
+                (date - from_date).num_days(),
+            )
+        })
+    }
+
     pub fn needs_auto_sync(last_sync_unix: Option<i64>, now_unix: i64) -> bool {
         match last_sync_unix {
             None => true,
@@ -141,6 +171,21 @@ mod tests {
             store.badge_for(NaiveDate::from_ymd_opt(2027, 2, 14).unwrap()),
             Some(DayBadge::Work)
         );
+    }
+
+    #[test]
+    fn next_upcoming_holiday_finds_2027_new_year_countdown() {
+        let store = HolidayStore::from_embedded();
+        let dec28 = NaiveDate::from_ymd_opt(2026, 12, 28).unwrap();
+        assert_eq!(
+            store.next_upcoming_holiday(dec28),
+            Some(("2027年元旦".to_string(), 4))
+        );
+        // On a holiday itself, should look for the next different upcoming holiday (春节)
+        let jan1 = NaiveDate::from_ymd_opt(2027, 1, 1).unwrap();
+        let next = store.next_upcoming_holiday(jan1).expect("next holiday");
+        assert!(next.0.contains("春节"), "got {next:?}");
+        assert!(next.1 > 0);
     }
 
     #[test]

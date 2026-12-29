@@ -1,3 +1,4 @@
+pub mod almanac;
 pub mod lunar;
 
 use crate::holiday::{DayBadge, HolidayStore};

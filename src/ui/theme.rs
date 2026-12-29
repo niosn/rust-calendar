@@ -10,6 +10,12 @@ pub const SETTINGS_HEIGHT: f32 = 480.0;
 pub const WEATHER_POPUP_WIDTH: f32 = 324.0;
 pub const WEATHER_POPUP_HEIGHT: f32 = 378.0;
 
+pub const DAY_DETAIL_WIDTH: f32 = 344.0;
+pub const DAY_DETAIL_HEIGHT: f32 = 468.0;
+
+pub const REMINDER_POPUP_WIDTH: f32 = 356.0;
+pub const REMINDER_POPUP_HEIGHT: f32 = 304.0;
+
 pub const BG_CARD: Color = Color::hex(0xFFFFFF);
 pub const BORDER_CARD: Color = Color::hex(0xDCE2EC);
 pub const DIVIDER: Color = Color::hex(0xEFF2F6);
@@ -34,6 +40,9 @@ pub const BADGE_REST_BG: Color = Color::hex(0xE6F1FF);
 pub const BADGE_REST_FG: Color = Color::hex(0x2B7FFF);
 pub const BADGE_WORK_BG: Color = Color::hex(0xFFECEB);
 pub const BADGE_WORK_FG: Color = Color::hex(0xE5484D);
+
+pub const ALMANAC_YI_BG: Color = Color::hex(0xE5484D);
+pub const ALMANAC_JI_BG: Color = Color::hex(0x374151);
 
 pub const CELL_HOVER_BG: Color = Color::hex(0xF3F6FA);
 pub const TODAY_RING: Color = Color::hex(0x88B8FF);

@@ -131,6 +131,14 @@ src/
 
 ---
 
+## 代码签名
+
+Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+
+正式发布的 Windows 可执行文件均通过 GitHub Actions 在干净的托管构建环境中编译并提交签名，详情请参阅 [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md)。
+
+---
+
 ## 致谢
 
 - [DEEIX-AI/cpui](https://github.com/DEEIX-AI/cpui) — 轻量级纯 CPU 渲染 Rust UI 框架

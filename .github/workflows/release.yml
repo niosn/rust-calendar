@@ -39,13 +39,78 @@ jobs:
         shell: pwsh
         run: cargo build --release
 
+      - name: Check SignPath configuration
+        id: signing-config
+        shell: pwsh
+        env:
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+          SIGNPATH_ORG_ID: ${{ secrets.SIGNPATH_ORG_ID || vars.SIGNPATH_ORG_ID }}
+        run: |
+          if ($env:SIGNPATH_API_TOKEN -and $env:SIGNPATH_ORG_ID) {
+            "enabled=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+            Write-Host "SignPath.io code signing is enabled."
+          } else {
+            "enabled=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+            Write-Warning "SIGNPATH_API_TOKEN or SIGNPATH_ORG_ID is not configured; packaging unsigned rust-calendar.exe."
+          }
+
+      - name: Upload unsigned binary artifact
+        id: upload-unsigned
+        if: steps.signing-config.outputs.enabled == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: rust-calendar-unsigned
+          path: target/release/rust-calendar.exe
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Sign binary with SignPath.io
+        id: signpath
+        if: steps.signing-config.outputs.enabled == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ secrets.SIGNPATH_ORG_ID || vars.SIGNPATH_ORG_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'rust-calendar' }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG || 'release-signing' }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_ARTIFACT_CONFIG_SLUG }}
+          github-artifact-id: ${{ steps.upload-unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: signed
+
       - name: Package release assets
         shell: pwsh
+        env:
+          SIGNING_ENABLED: ${{ steps.signing-config.outputs.enabled }}
         run: |
           $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ inputs.tag }}" } else { "${{ github.ref_name }}" }
           mkdir -Force dist | Out-Null
-          Copy-Item "target\release\rust-calendar.exe" "dist\rust-calendar.exe"
-          Compress-Archive -Path "target\release\rust-calendar.exe", "README.md", "LICENSE" -DestinationPath "dist\rust-calendar-$tag-windows-x86_64.zip" -Force
+
+          if ($env:SIGNING_ENABLED -eq "true") {
+            $signedExe = Get-ChildItem -Path signed -Filter "rust-calendar.exe" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+            if (-not $signedExe) {
+              $signedZip = Get-ChildItem -Path signed -Filter "*.zip" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+              if ($signedZip) {
+                Expand-Archive -Path $signedZip.FullName -DestinationPath signed_extracted -Force
+                $signedExe = Get-ChildItem -Path signed_extracted -Filter "rust-calendar.exe" -Recurse | Select-Object -First 1
+              }
+            }
+            if (-not $signedExe) {
+              throw "SignPath completed, but signed rust-calendar.exe was not found in ./signed"
+            }
+
+            $sig = Get-AuthenticodeSignature -FilePath $signedExe.FullName
+            Write-Host "Authenticode signature status: $($sig.Status) | Subject: $($sig.SignerCertificate.Subject)"
+            if ($sig.Status -ne "Valid") {
+              throw "Signed binary verification failed with status: $($sig.Status)"
+            }
+
+            Copy-Item $signedExe.FullName "dist\rust-calendar.exe" -Force
+          } else {
+            Copy-Item "target\release\rust-calendar.exe" "dist\rust-calendar.exe" -Force
+          }
+
+          Compress-Archive -Path "dist\rust-calendar.exe", "README.md", "LICENSE" -DestinationPath "dist\rust-calendar-$tag-windows-x86_64.zip" -Force
           Get-FileHash "dist\rust-calendar.exe", "dist\rust-calendar-$tag-windows-x86_64.zip" -Algorithm SHA256 |
             ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" } |
             Set-Content -Path "dist\SHA256SUMS.txt" -Encoding UTF8

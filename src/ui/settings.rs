@@ -1,7 +1,8 @@
-use crate::config::{MAX_CALENDAR_SCALE, MIN_CALENDAR_SCALE};
+use crate::config::{MAX_CALENDAR_SCALE, MIN_CALENDAR_SCALE, ReminderPopupPosition};
 use crate::ui::theme;
+use crate::updater::ReleaseInfo;
 use crate::weather::CityResult;
-use cpui::{Align, Bitmap, IconName, Key, Style, Ui};
+use cpui::{Align, Bitmap, IconName, Key, Rect, Sizing, Style, Ui};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsTab {
@@ -47,7 +48,16 @@ pub struct SettingsViewState<'a> {
     pub auto_hide_on_blur: bool,
     pub takeover_enabled: bool,
     pub calendar_scale: f32,
+    pub reminder_popup_position: ReminderPopupPosition,
     pub app_icon: Option<&'a Bitmap>,
+    pub current_version: &'a str,
+    pub auto_check_updates: bool,
+    pub update_checking: bool,
+    pub update_downloading: bool,
+    pub update_download_progress: Option<(u64, Option<u64>)>,
+    pub update_available: Option<&'a ReleaseInfo>,
+    pub update_status: &'a str,
+    pub update_error: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -63,7 +73,36 @@ pub enum SettingsAction {
     ToggleAutoHide(bool),
     ToggleTakeover(bool),
     SetCalendarScale(f32),
+    SetReminderPopupPosition(ReminderPopupPosition),
+    PreviewReminderPopup,
+    ToggleAutoCheckUpdates(bool),
+    CheckForUpdates,
+    StartUpdateDownload,
+    OpenReleasesPage,
     QuitApp,
+}
+
+fn format_release_notes_preview(body: &str) -> String {
+    let lines: Vec<String> = body
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .take(7)
+        .map(|line| {
+            let clean = line.trim_start_matches('#').trim();
+            if clean.chars().count() > 64 {
+                let prefix: String = clean.chars().take(63).collect();
+                format!("{prefix}…")
+            } else {
+                clean.to_string()
+            }
+        })
+        .collect();
+    lines.join("\n")
+}
+
+fn format_mb(bytes: u64) -> String {
+    format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
 }
 
 fn render_switch_row(
@@ -142,15 +181,29 @@ pub fn render_settings_window(ui: &mut Ui<'_>, state: SettingsViewState<'_>) -> 
                             }
                             let (_, resp) =
                                 ui.container(item_style).children_with_response(|ui| {
-                                    let mut txt = ui
-                                        .text(tab.label())
-                                        .text_size(14)
-                                        .text_color(theme::TEXT_PRIMARY)
-                                        .text_align(Align::Center);
-                                    if is_active {
-                                        txt = txt.font_medium();
-                                    }
-                                    let _ = txt;
+                                    ui.container(Style::row().items_center().gap(6))
+                                        .children(|ui| {
+                                            let mut txt = ui
+                                                .text(tab.label())
+                                                .text_size(14)
+                                                .text_color(theme::TEXT_PRIMARY)
+                                                .text_align(Align::Center);
+                                            if is_active {
+                                                txt = txt.font_medium();
+                                            }
+                                            drop(txt);
+                                            if tab == SettingsTab::About
+                                                && state.update_available.is_some()
+                                            {
+                                                ui.container(
+                                                    Style::row()
+                                                        .size(6, 6)
+                                                        .rounded(3)
+                                                        .bg(theme::ACCENT_BLUE),
+                                                )
+                                                .children(|_| {});
+                                            }
+                                        });
                                 });
                             if theme::pointer(ui, resp).clicked() {
                                 action = SettingsAction::SelectTab(tab);
@@ -285,6 +338,40 @@ pub fn render_settings_window(ui: &mut Ui<'_>, state: SettingsViewState<'_>) -> 
                                                 .text_size(11)
                                                 .text_color(theme::TEXT_MUTED);
                                         });
+                                    });
+                            });
+
+                            render_section(ui, "日程提醒弹窗", |ui| {
+                                ui.container(
+                                    Style::row().w_fill().items_center().justify_between(),
+                                )
+                                .children(|ui| {
+                                    ui.text("提醒弹窗弹出位置")
+                                        .text_size(14)
+                                        .text_color(theme::TEXT_PRIMARY);
+                                    let preview_resp =
+                                        ui.button("预览位置").outline().small().response();
+                                    if theme::pointer(ui, preview_resp).clicked() {
+                                        action = SettingsAction::PreviewReminderPopup;
+                                    }
+                                });
+
+                                ui.container(Style::row().w_fill().items_center().gap(6))
+                                    .children(|ui| {
+                                        for pos in ReminderPopupPosition::ALL {
+                                            let is_selected =
+                                                pos == state.reminder_popup_position;
+                                            let btn = ui.button(pos.label()).small();
+                                            let resp = if is_selected {
+                                                btn.primary().response()
+                                            } else {
+                                                btn.outline().response()
+                                            };
+                                            if theme::pointer(ui, resp).clicked() {
+                                                action =
+                                                    SettingsAction::SetReminderPopupPosition(pos);
+                                            }
+                                        }
                                     });
                             });
 
@@ -467,9 +554,10 @@ pub fn render_settings_window(ui: &mut Ui<'_>, state: SettingsViewState<'_>) -> 
                                                 .text_size(16)
                                                 .font_semibold()
                                                 .text_color(theme::TEXT_PRIMARY);
-                                            ui.text(
-                                                "版本 v0.2.0 · Rust + CPUI 纯 CPU 渲染轻量桌面日历",
-                                            )
+                                            ui.text(format!(
+                                                "版本 v{} · Rust + CPUI 纯 CPU 渲染轻量桌面日历",
+                                                state.current_version
+                                            ))
                                             .text_size(12)
                                             .text_color(theme::TEXT_MUTED);
                                         });
@@ -477,6 +565,172 @@ pub fn render_settings_window(ui: &mut Ui<'_>, state: SettingsViewState<'_>) -> 
                                 ui.text(format!("数据目录：{}", state.data_dir_label))
                                     .text_size(12)
                                     .text_color(theme::TEXT_SECONDARY);
+                            });
+
+                            render_section(ui, "软件更新", |ui| {
+                                if let Some(v) = render_switch_row(
+                                    ui,
+                                    "启动时自动检查更新（每 24 小时）",
+                                    state.auto_check_updates,
+                                    false,
+                                ) {
+                                    action = SettingsAction::ToggleAutoCheckUpdates(v);
+                                }
+
+                                ui.container(
+                                    Style::row().w_fill().items_center().justify_between(),
+                                )
+                                .children(|ui| {
+                                    ui.text(format!("当前版本：v{}", state.current_version))
+                                        .text_size(13)
+                                        .text_color(theme::TEXT_SECONDARY);
+                                    if let Some(rel) = state.update_available {
+                                        ui.text(format!("发现新版本 v{}", rel.version))
+                                            .text_size(13)
+                                            .font_medium()
+                                            .text_color(theme::ACCENT_BLUE);
+                                    }
+                                });
+
+                                if let Some(rel) = state.update_available {
+                                    let notes = format_release_notes_preview(&rel.body);
+                                    if !notes.is_empty() {
+                                        ui.container(
+                                            Style::column()
+                                                .w_fill()
+                                                .bg(theme::BG_CARD)
+                                                .border(1, theme::SETTINGS_SECTION_BORDER)
+                                                .rounded(8)
+                                                .px(12)
+                                                .py(8)
+                                                .gap(4),
+                                        )
+                                        .children(|ui| {
+                                            ui.text(format!("v{} 更新内容", rel.version))
+                                                .text_size(11.5)
+                                                .font_medium()
+                                                .text_color(theme::TEXT_MUTED);
+                                            ui.text(&notes)
+                                                .text_size(12)
+                                                .text_color(theme::TEXT_SECONDARY);
+                                        });
+                                    }
+                                }
+
+                                if state.update_downloading {
+                                    let (downloaded, total) =
+                                        state.update_download_progress.unwrap_or((0, None));
+                                    let frac = match total {
+                                        Some(t) if t > 0 => {
+                                            (downloaded as f32 / t as f32).clamp(0.0, 1.0)
+                                        }
+                                        _ => 0.25,
+                                    };
+                                    let progress_label = match total {
+                                        Some(t) if t > 0 => format!(
+                                            "{:.0}% · {} / {}",
+                                            frac * 100.0,
+                                            format_mb(downloaded),
+                                            format_mb(t)
+                                        ),
+                                        _ => format!("已下载 {}", format_mb(downloaded)),
+                                    };
+
+                                    ui.container(Style::column().w_fill().gap(5))
+                                        .children(|ui| {
+                                            ui.canvas(Sizing::FILL, 8).pointer_events_none().paint(
+                                                move |p| {
+                                                    let (w, h) = p.size();
+                                                    let bar_h = 6.0;
+                                                    let y = (h - bar_h) * 0.5;
+                                                    p.rounded(
+                                                        Rect::new(0.0, y, w, bar_h),
+                                                        bar_h * 0.5,
+                                                        theme::DIVIDER,
+                                                    );
+                                                    let fill_w = (w * frac).max(6.0).min(w);
+                                                    p.rounded(
+                                                        Rect::new(0.0, y, fill_w, bar_h),
+                                                        bar_h * 0.5,
+                                                        theme::ACCENT_BLUE,
+                                                    );
+                                                },
+                                            );
+                                            ui.text(&progress_label)
+                                                .text_size(11.5)
+                                                .tabular_nums(true)
+                                                .text_color(theme::TEXT_MUTED);
+                                        });
+                                }
+
+                                if !state.update_status.is_empty() {
+                                    ui.text(state.update_status)
+                                        .text_size(12)
+                                        .text_color(if state.update_error {
+                                            theme::WEEKEND_RED
+                                        } else {
+                                            theme::FESTIVAL_BLUE
+                                        });
+                                }
+
+                                ui.container(
+                                    Style::row().w_fill().items_center().gap(8).pt(2),
+                                )
+                                .children(|ui| {
+                                    if state.update_available.is_some() {
+                                        let install_disabled =
+                                            state.update_downloading || state.update_checking;
+                                        let install_resp = ui
+                                            .button(if state.update_downloading {
+                                                "正在下载更新..."
+                                            } else {
+                                                "立即更新"
+                                            })
+                                            .primary()
+                                            .small()
+                                            .loading(state.update_downloading)
+                                            .disabled(install_disabled)
+                                            .response();
+                                        if !install_disabled
+                                            && theme::pointer(ui, install_resp).clicked()
+                                        {
+                                            action = SettingsAction::StartUpdateDownload;
+                                        }
+
+                                        if !state.update_downloading {
+                                            let recheck_resp = ui
+                                                .button("重新检查")
+                                                .outline()
+                                                .small()
+                                                .loading(state.update_checking)
+                                                .response();
+                                            if theme::pointer(ui, recheck_resp).clicked() {
+                                                action = SettingsAction::CheckForUpdates;
+                                            }
+                                        }
+                                    } else {
+                                        let check_disabled =
+                                            state.update_checking || state.update_downloading;
+                                        let check_resp = ui
+                                            .button("检查更新")
+                                            .primary()
+                                            .small()
+                                            .loading(state.update_checking)
+                                            .disabled(check_disabled)
+                                            .response();
+                                        if !check_disabled
+                                            && theme::pointer(ui, check_resp).clicked()
+                                        {
+                                            action = SettingsAction::CheckForUpdates;
+                                        }
+                                    }
+
+                                    let page_resp =
+                                        ui.button("前往发布页").outline().small().response();
+                                    if theme::pointer(ui, page_resp).clicked() {
+                                        action = SettingsAction::OpenReleasesPage;
+                                    }
+                                });
                             });
                         }
                     });
@@ -528,7 +782,16 @@ mod tests {
                     auto_hide_on_blur: true,
                     takeover_enabled: self.takeover,
                     calendar_scale: 1.25,
+                    reminder_popup_position: ReminderPopupPosition::BottomRight,
                     app_icon: None,
+                    current_version: "0.3.0",
+                    auto_check_updates: true,
+                    update_checking: false,
+                    update_downloading: false,
+                    update_download_progress: None,
+                    update_available: None,
+                    update_status: "",
+                    update_error: false,
                 },
             );
         }
@@ -554,5 +817,81 @@ mod tests {
             ctx.frame(&mut target, &mut app);
             assert!(target.snapshot().pixels.iter().any(|&px| px != 0));
         }
+    }
+
+    #[test]
+    fn settings_about_tab_renders_update_available_and_downloading_states() {
+        let rel = crate::updater::ReleaseInfo {
+            tag_name: "v0.4.0".into(),
+            version: "0.4.0".into(),
+            html_url: "https://github.com/niosn/rust-calendar/releases/tag/v0.4.0".into(),
+            body: "## 更新亮点\n- 新增软件自动更新功能".into(),
+            exe_download_url: "https://github.com/niosn/rust-calendar/releases/download/v0.4.0/rust-calendar.exe".into(),
+            sha256_url: None,
+            exe_size_bytes: Some(8_800_000),
+        };
+        let mut query = String::new();
+        struct UpdateAboutHarness {
+            rel: crate::updater::ReleaseInfo,
+            downloading: bool,
+            query: String,
+        }
+        impl App for UpdateAboutHarness {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                render_settings_window(
+                    ui,
+                    SettingsViewState {
+                        active_tab: SettingsTab::About,
+                        covered_years: &[2026, 2027],
+                        last_sync_label: "已同步",
+                        sync_status: "",
+                        syncing_holidays: false,
+                        city_name: "北京",
+                        city_query: &mut self.query,
+                        city_results: &[],
+                        searching_city: false,
+                        weather_status: "",
+                        system_status: "",
+                        data_dir_label: "C:\\Demo",
+                        autostart_enabled: true,
+                        show_tray_icon: true,
+                        auto_hide_on_blur: true,
+                        takeover_enabled: true,
+                        calendar_scale: 1.0,
+                        reminder_popup_position: ReminderPopupPosition::BottomRight,
+                        app_icon: None,
+                        current_version: "0.3.0",
+                        auto_check_updates: true,
+                        update_checking: false,
+                        update_downloading: self.downloading,
+                        update_download_progress: if self.downloading {
+                            Some((4_400_000, Some(8_800_000)))
+                        } else {
+                            None
+                        },
+                        update_available: Some(&self.rel),
+                        update_status: if self.downloading {
+                            "正在下载新版本 v0.4.0..."
+                        } else {
+                            "发现新版本 v0.4.0"
+                        },
+                        update_error: false,
+                    },
+                );
+            }
+        }
+        for downloading in [false, true] {
+            let mut target =
+                Offscreen::new(theme::SETTINGS_WIDTH, theme::SETTINGS_HEIGHT, 1.0).unwrap();
+            let mut ctx = Context::new(theme::build_settings_theme());
+            let mut app = UpdateAboutHarness {
+                rel: rel.clone(),
+                downloading,
+                query: query.clone(),
+            };
+            ctx.frame(&mut target, &mut app);
+            assert!(target.snapshot().pixels.iter().any(|&px| px != 0));
+        }
+        let _ = &mut query;
     }
 }

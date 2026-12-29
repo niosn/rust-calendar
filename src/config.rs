@@ -4,6 +4,37 @@ use std::path::{Path, PathBuf};
 pub const MIN_CALENDAR_SCALE: f32 = 1.0;
 pub const MAX_CALENDAR_SCALE: f32 = 1.8;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReminderPopupPosition {
+    TopLeft,
+    BottomLeft,
+    Center,
+    TopRight,
+    #[default]
+    BottomRight,
+}
+
+impl ReminderPopupPosition {
+    pub const ALL: [ReminderPopupPosition; 5] = [
+        ReminderPopupPosition::TopLeft,
+        ReminderPopupPosition::BottomLeft,
+        ReminderPopupPosition::Center,
+        ReminderPopupPosition::TopRight,
+        ReminderPopupPosition::BottomRight,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ReminderPopupPosition::TopLeft => "左上",
+            ReminderPopupPosition::BottomLeft => "左下",
+            ReminderPopupPosition::Center => "居中",
+            ReminderPopupPosition::TopRight => "右上",
+            ReminderPopupPosition::BottomRight => "右下",
+        }
+    }
+}
+
 pub fn clamp_calendar_scale(scale: f32) -> f32 {
     if !scale.is_finite() {
         return MIN_CALENDAR_SCALE;
@@ -23,6 +54,9 @@ pub struct AppConfig {
     pub auto_hide_on_blur: bool,
     pub calendar_scale: f32,
     pub last_holiday_sync_unix: Option<i64>,
+    pub auto_check_updates: bool,
+    pub last_update_check_unix: Option<i64>,
+    pub reminder_popup_position: ReminderPopupPosition,
 }
 
 impl Default for AppConfig {
@@ -37,6 +71,9 @@ impl Default for AppConfig {
             auto_hide_on_blur: true,
             calendar_scale: MIN_CALENDAR_SCALE,
             last_holiday_sync_unix: None,
+            auto_check_updates: true,
+            last_update_check_unix: None,
+            reminder_popup_position: ReminderPopupPosition::BottomRight,
         }
     }
 }
@@ -88,6 +125,24 @@ mod tests {
         assert!(cfg.show_tray_icon);
         assert!(cfg.auto_hide_on_blur);
         assert_eq!(cfg.calendar_scale, 1.0);
+        assert!(cfg.auto_check_updates);
+        assert_eq!(cfg.last_update_check_unix, None);
+        assert_eq!(cfg.reminder_popup_position, ReminderPopupPosition::BottomRight);
+    }
+
+    #[test]
+    fn load_config_legacy_json_defaults_auto_check_updates_true() {
+        let dir = std::env::temp_dir().join("rust_calendar_cfg_legacy_update");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        std::fs::write(&path, r#"{"city_name": "深圳"}"#).unwrap();
+        let cfg = load_config(&path);
+        assert_eq!(cfg.city_name, "深圳");
+        assert!(cfg.auto_check_updates);
+        assert_eq!(cfg.last_update_check_unix, None);
+        assert_eq!(cfg.reminder_popup_position, ReminderPopupPosition::BottomRight);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -140,6 +195,9 @@ mod tests {
             auto_hide_on_blur: false,
             calendar_scale: 1.35,
             last_holiday_sync_unix: Some(1_798_446_598),
+            auto_check_updates: false,
+            last_update_check_unix: Some(1_798_450_000),
+            reminder_popup_position: ReminderPopupPosition::TopLeft,
         };
         save_config(&path, &cfg).unwrap();
         assert_eq!(load_config(&path), cfg);

@@ -1,6 +1,9 @@
 pub mod calendar;
 pub mod config;
+pub mod diary;
 pub mod holiday;
 pub mod platform;
+pub mod reminder;
 pub mod ui;
+pub mod updater;
 pub mod weather;

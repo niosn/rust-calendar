@@ -157,6 +157,7 @@ pub enum PlatformEvent {
     OpenSettings,
     SyncHolidays,
     RefreshWeather,
+    CheckReminders,
     ToggleTakeover,
     ToggleAutostart,
     Quit,
@@ -315,6 +316,35 @@ impl PlatformHandle {
         }
     }
 
+    pub fn reposition_reminder_window(
+        &self,
+        title: &str,
+        phys_x: i32,
+        phys_y: i32,
+    ) -> Option<RectPx> {
+        #[cfg(windows)]
+        {
+            win32_hook::reposition_own_window_by_title(title, phys_x, phys_y)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (title, phys_x, phys_y);
+            None
+        }
+    }
+
+    pub fn primary_work_area_and_dpi(&self) -> (RectPx, f64) {
+        if let Some((_, work, dpi)) = self.current_clock_anchor() {
+            return (work, dpi);
+        }
+        self.work_area_and_dpi_for(RectPx {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        })
+    }
+
     pub fn work_area_and_dpi_for(&self, rect: RectPx) -> (RectPx, f64) {
         #[cfg(windows)]
         {
@@ -390,6 +420,14 @@ pub fn notify_existing_instance_show() {
     #[cfg(windows)]
     {
         win32_tray::notify_existing_instance_show();
+    }
+}
+
+pub fn play_reminder_sound() {
+    #[cfg(windows)]
+    unsafe {
+        // MB_ICONASTERISK (0x40) plays the gentle Windows notification chime.
+        windows_sys::Win32::System::Diagnostics::Debug::MessageBeep(0x0000_0040);
     }
 }
 
@@ -492,6 +530,40 @@ pub fn compute_weather_popup_position(
         right_x
     };
     let raw_y = calendar_rect.top;
+
+    (raw_x.clamp(min_x, max_x), raw_y.clamp(min_y, max_y))
+}
+
+pub fn compute_reminder_popup_position(
+    position: crate::config::ReminderPopupPosition,
+    work_area: RectPx,
+    popup_w: i32,
+    popup_h: i32,
+    margin: i32,
+) -> (i32, i32) {
+    use crate::config::ReminderPopupPosition;
+    let min_x = work_area.left;
+    let max_x = (work_area.right - popup_w).max(work_area.left);
+    let min_y = work_area.top;
+    let max_y = (work_area.bottom - popup_h).max(work_area.top);
+
+    let (raw_x, raw_y) = match position {
+        ReminderPopupPosition::TopLeft => (work_area.left + margin, work_area.top + margin),
+        ReminderPopupPosition::BottomLeft => {
+            (work_area.left + margin, work_area.bottom - popup_h - margin)
+        }
+        ReminderPopupPosition::Center => (
+            work_area.left + (work_area.width() - popup_w) / 2,
+            work_area.top + (work_area.height() - popup_h) / 2,
+        ),
+        ReminderPopupPosition::TopRight => {
+            (work_area.right - popup_w - margin, work_area.top + margin)
+        }
+        ReminderPopupPosition::BottomRight => (
+            work_area.right - popup_w - margin,
+            work_area.bottom - popup_h - margin,
+        ),
+    };
 
     (raw_x.clamp(min_x, max_x), raw_y.clamp(min_y, max_y))
 }
@@ -754,5 +826,37 @@ mod tests {
         let rect = fallback_win11_clock_rect(notify, 2.0);
         assert_eq!(rect.right, 3840 - 12);
         assert_eq!(rect.width(), 192);
+    }
+
+    #[test]
+    fn reminder_popup_position_places_all_five_anchors_and_clamps() {
+        use crate::config::ReminderPopupPosition;
+        let work = RectPx {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1040,
+        };
+        let (w, h, m) = (360, 260, 12);
+        assert_eq!(
+            compute_reminder_popup_position(ReminderPopupPosition::TopLeft, work, w, h, m),
+            (12, 12)
+        );
+        assert_eq!(
+            compute_reminder_popup_position(ReminderPopupPosition::BottomLeft, work, w, h, m),
+            (12, 1040 - 260 - 12)
+        );
+        assert_eq!(
+            compute_reminder_popup_position(ReminderPopupPosition::Center, work, w, h, m),
+            ((1920 - 360) / 2, (1040 - 260) / 2)
+        );
+        assert_eq!(
+            compute_reminder_popup_position(ReminderPopupPosition::TopRight, work, w, h, m),
+            (1920 - 360 - 12, 12)
+        );
+        assert_eq!(
+            compute_reminder_popup_position(ReminderPopupPosition::BottomRight, work, w, h, m),
+            (1920 - 360 - 12, 1040 - 260 - 12)
+        );
     }
 }
